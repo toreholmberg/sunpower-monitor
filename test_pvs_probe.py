@@ -1,15 +1,20 @@
 import io
 import json
 import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from urllib.error import HTTPError
 
 from pvs_probe import (
     PVSClient,
     PVSProbeError,
+    assess_health,
     normalize_host,
+    normalize_device_health,
     normalize_inverters,
     normalize_livedata,
     password_from_serial,
+    print_health,
 )
 
 
@@ -121,6 +126,146 @@ class InverterDataTests(unittest.TestCase):
         self.assertEqual(panels[1]["temperature_c"], 39.0)
         self.assertEqual(panels[1]["lifetime_kwh"], 701.2)
         self.assertEqual(panels[1]["measured_at"], "2026-08-20T20:30:00Z")
+
+
+class HealthTests(unittest.TestCase):
+    def test_detects_device_state_stale_data_low_output_and_missing_telemetry(self):
+        panels = [
+            {
+                "serial": "E0001",
+                "output_w": 100.0,
+                "measured_at": "2026-08-20T20:34:30Z",
+            },
+            {
+                "serial": "E0002",
+                "output_w": 100.0,
+                "measured_at": "2026-08-20T20:34:20Z",
+            },
+            {
+                "serial": "E0003",
+                "output_w": 30.0,
+                "measured_at": "2026-08-20T20:20:00Z",
+            },
+        ]
+        raw_devices = {
+            "devices": [
+                {
+                    "DEVICE_TYPE": "PVS",
+                    "SERIAL": "ZT0001",
+                    "STATE": "error",
+                    "STATEDESCR": "Storage full",
+                    "dl_comm_err": "12",
+                    "dl_err_count": "0",
+                    "dl_skipped_scans": "1",
+                },
+                {
+                    "TYPE": "SOLARBRIDGE",
+                    "SERIAL": "E0001",
+                    "STATE": "working",
+                    "STATEDESCR": "Working",
+                },
+                {
+                    "TYPE": "SOLARBRIDGE",
+                    "SERIAL": "E0002",
+                    "STATE": "working",
+                    "STATEDESCR": "Working",
+                },
+                {
+                    "TYPE": "SOLARBRIDGE",
+                    "SERIAL": "E0003",
+                    "STATE": "error",
+                    "STATEDESCR": "No AC\x1b[31m\n",
+                },
+                {
+                    "TYPE": "SOLARBRIDGE",
+                    "SERIAL": "E0004",
+                    "STATE": "working",
+                    "STATEDESCR": "Working",
+                },
+            ]
+        }
+        now = int(datetime(2026, 8, 20, 20, 35, tzinfo=timezone.utc).timestamp())
+
+        device_health = normalize_device_health(raw_devices)
+        health = assess_health(panels, device_health, now_timestamp=now)
+
+        self.assertTrue(health["production_checks_active"])
+        self.assertEqual(health["working_state_count"], 3)
+        self.assertEqual(health["state_count"], 4)
+        self.assertEqual(health["fresh_count"], 2)
+        self.assertEqual(health["timestamp_count"], 3)
+        self.assertEqual(health["diagnostics"]["dl_comm_err"], 12)
+        self.assertEqual(health["diagnostics"]["dl_skipped_scans"], 1)
+        issues = "\n".join(health["issues"])
+        self.assertIn("E0003: device state error (No AC[31m)", issues)
+        self.assertIn("E0003: telemetry is 15 minutes old", issues)
+        self.assertIn("E0003: output 30 W is below 85% of the 100 W median", issues)
+        self.assertIn("E0004: no Varserver inverter telemetry", issues)
+        self.assertIn("Gateway: state error (Storage full)", issues)
+
+    def test_pauses_panel_alerts_when_array_is_below_production_threshold(self):
+        panels = [
+            {
+                "serial": "E0001",
+                "output_w": 2.0,
+                "measured_at": "2026-08-20T08:00:00Z",
+            },
+            {
+                "serial": "E0002",
+                "output_w": 0.0,
+                "measured_at": "2026-08-20T08:00:00Z",
+            },
+        ]
+        device_health = normalize_device_health(
+            {
+                "devices": [
+                    {
+                        "DEVICE_TYPE": "PVS",
+                        "STATE": "working",
+                    },
+                    {
+                        "TYPE": "SOLARBRIDGE",
+                        "SERIAL": "E0001",
+                        "STATE": "error",
+                        "STATEDESCR": "Low light",
+                    },
+                    {
+                        "TYPE": "SOLARBRIDGE",
+                        "SERIAL": "E0002",
+                        "STATE": "error",
+                        "STATEDESCR": "Low light",
+                    },
+                ]
+            }
+        )
+        now = int(datetime(2026, 8, 20, 20, 35, tzinfo=timezone.utc).timestamp())
+
+        health = assess_health(panels, device_health, now_timestamp=now)
+
+        self.assertFalse(health["production_checks_active"])
+        self.assertEqual(health["issues"], [])
+
+    def test_prints_concise_healthy_summary(self):
+        health = {
+            "production_checks_active": True,
+            "median_output_w": 143.0,
+            "gateway_state": "working",
+            "working_state_count": 8,
+            "state_count": 8,
+            "fresh_count": 8,
+            "timestamp_count": 8,
+            "diagnostics": {"dl_comm_err": 0, "dl_err_count": 0},
+            "issues": [],
+        }
+        output = io.StringIO()
+
+        with redirect_stdout(output):
+            print_health(health)
+
+        text = output.getvalue()
+        self.assertIn("Device states:       8/8 working", text)
+        self.assertIn("Telemetry freshness: 8/8 current", text)
+        self.assertIn("Result:              no active issues detected", text)
 
 
 class ClientTests(unittest.TestCase):

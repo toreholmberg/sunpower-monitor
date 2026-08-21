@@ -13,10 +13,12 @@ import base64
 import getpass
 import ipaddress
 import json
+import math
 import ssl
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from http.cookiejar import CookieJar
+from statistics import median
 from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -31,6 +33,16 @@ from urllib.request import (
 
 DEFAULT_TIMEOUT_SECONDS = 10
 LIVE_DATA_CACHE = "probe_livedata"
+MIN_PRODUCTION_MEDIAN_W = 25
+LOW_OUTPUT_RATIO = 0.85
+STALE_AFTER_SECONDS = 10 * 60
+DIAGNOSTIC_LABELS = {
+    "dl_comm_err": "Inverter communication errors",
+    "dl_err_count": "General errors",
+    "dl_scan_time": "Last scan time",
+    "dl_skipped_scans": "Skipped scans",
+    "dl_untransmitted": "Untransmitted records",
+}
 PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -151,6 +163,174 @@ def normalize_inverters(data: Dict[str, Any]) -> List[Dict[str, Any]]:
         )
 
     return sorted(panels, key=lambda panel: panel["serial"])
+
+
+def _safe_text(value: Any, max_length: int = 100) -> str:
+    """Return compact terminal-safe text from an untrusted PVS response."""
+    if value is None:
+        return ""
+    printable = "".join(character for character in str(value) if character.isprintable())
+    return " ".join(printable.split())[:max_length]
+
+
+def normalize_device_health(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract allowlisted health fields from the dl_cgi device list."""
+    inverters: Dict[str, Dict[str, str]] = {}
+    gateway: Dict[str, Any] = {}
+    devices = data.get("devices")
+    if not isinstance(devices, list):
+        devices = []
+
+    for device in devices:
+        if not isinstance(device, dict):
+            continue
+
+        if device.get("TYPE") == "SOLARBRIDGE":
+            serial = _safe_text(device.get("SERIAL"), 40)
+            if serial:
+                inverters[serial] = {
+                    "state": _safe_text(device.get("STATE"), 30),
+                    "description": _safe_text(device.get("STATEDESCR")),
+                }
+            continue
+
+        if device.get("DEVICE_TYPE") == "PVS":
+            diagnostics = {}
+            for field in DIAGNOSTIC_LABELS:
+                value = _int_or_none(device.get(field))
+                if value is not None:
+                    diagnostics[field] = value
+            gateway = {
+                "state": _safe_text(device.get("STATE"), 30),
+                "description": _safe_text(device.get("STATEDESCR")),
+                "diagnostics": diagnostics,
+            }
+
+    return {"inverters": inverters, "gateway": gateway}
+
+
+def _measurement_timestamp(value: Any) -> Optional[int]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        timestamp = value.strip()
+        if timestamp.endswith("Z"):
+            timestamp = "{}+00:00".format(timestamp[:-1])
+        measured_at = datetime.fromisoformat(timestamp)
+        if measured_at.tzinfo is None:
+            measured_at = measured_at.replace(tzinfo=timezone.utc)
+        return int(measured_at.timestamp())
+    except (ValueError, OverflowError):
+        return None
+
+
+def assess_health(
+    panels: List[Dict[str, Any]],
+    device_health: Dict[str, Any],
+    now_timestamp: Optional[int] = None,
+    device_error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Assess current inverter health without treating low light as failure."""
+    now = (
+        now_timestamp
+        if now_timestamp is not None
+        else int(datetime.now(timezone.utc).timestamp())
+    )
+    outputs = []
+    for panel in panels:
+        output = _float_or_none(panel.get("output_w"))
+        if output is not None and math.isfinite(output) and output >= 0:
+            outputs.append(output)
+
+    median_output = float(median(outputs)) if outputs else 0.0
+    checks_active = median_output >= MIN_PRODUCTION_MEDIAN_W
+    inverters = device_health.get("inverters", {})
+    if not isinstance(inverters, dict):
+        inverters = {}
+    gateway = device_health.get("gateway", {})
+    if not isinstance(gateway, dict):
+        gateway = {}
+
+    known_states = [
+        details.get("state", "")
+        for details in inverters.values()
+        if isinstance(details, dict) and details.get("state")
+    ]
+    working_state_count = sum(
+        state.lower() == "working" for state in known_states
+    )
+
+    issues = []
+    fresh_count = 0
+    timestamp_count = 0
+    telemetry_serials = set()
+    for panel in panels:
+        serial = _safe_text(panel.get("serial"), 40) or "unknown inverter"
+        telemetry_serials.add(serial)
+        details = inverters.get(serial, {})
+        if not isinstance(details, dict):
+            details = {}
+
+        state = details.get("state", "")
+        description = details.get("description", "")
+        if checks_active and state and state.lower() != "working":
+            suffix = " ({})".format(description) if description else ""
+            issues.append("{}: device state {}{}".format(serial, state, suffix))
+
+        measured_at = _measurement_timestamp(panel.get("measured_at"))
+        if measured_at is not None:
+            timestamp_count += 1
+            age_seconds = max(0, now - measured_at)
+            if age_seconds <= STALE_AFTER_SECONDS:
+                fresh_count += 1
+            elif checks_active:
+                issues.append(
+                    "{}: telemetry is {} minutes old".format(
+                        serial, int(age_seconds // 60)
+                    )
+                )
+        elif checks_active:
+            issues.append("{}: measurement timestamp is unavailable".format(serial))
+
+        output = _float_or_none(panel.get("output_w"))
+        if (
+            checks_active
+            and output is not None
+            and math.isfinite(output)
+            and output < LOW_OUTPUT_RATIO * median_output
+        ):
+            issues.append(
+                "{}: output {:.0f} W is below 85% of the {:.0f} W median".format(
+                    serial, output, median_output
+                )
+            )
+
+    if checks_active:
+        for serial in sorted(set(inverters) - telemetry_serials):
+            issues.append("{}: no Varserver inverter telemetry".format(serial))
+
+    gateway_state = _safe_text(gateway.get("state"), 30)
+    gateway_description = _safe_text(gateway.get("description"))
+    if gateway_state and gateway_state.lower() != "working":
+        suffix = " ({})".format(gateway_description) if gateway_description else ""
+        issues.append("Gateway: state {}{}".format(gateway_state, suffix))
+
+    diagnostics = gateway.get("diagnostics", {})
+    if not isinstance(diagnostics, dict):
+        diagnostics = {}
+
+    return {
+        "production_checks_active": checks_active,
+        "median_output_w": median_output,
+        "gateway_state": gateway_state,
+        "working_state_count": working_state_count,
+        "state_count": len(known_states),
+        "fresh_count": fresh_count,
+        "timestamp_count": timestamp_count,
+        "diagnostics": diagnostics,
+        "device_error": _safe_text(device_error, 200),
+        "issues": issues,
+    }
 
 
 def _http_error_detail(error: HTTPError) -> Optional[str]:
@@ -362,6 +542,66 @@ def print_panels(panels: List[Dict[str, Any]]) -> None:
         )
 
 
+def print_health(health: Dict[str, Any]) -> None:
+    print("\nHealth checks")
+    if health["production_checks_active"]:
+        print(
+            "  Production checks:   active (median {:.0f} W)".format(
+                health["median_output_w"]
+            )
+        )
+    else:
+        print("  Production checks:   paused below 25 W median")
+
+    gateway_state = health.get("gateway_state")
+    print("  Gateway state:       {}".format(gateway_state or "unavailable"))
+
+    state_count = health["state_count"]
+    if state_count:
+        print(
+            "  Device states:       {}/{} working".format(
+                health["working_state_count"], state_count
+            )
+        )
+    else:
+        print("  Device states:       unavailable")
+
+    timestamp_count = health["timestamp_count"]
+    if timestamp_count:
+        print(
+            "  Telemetry freshness: {}/{} current".format(
+                health["fresh_count"], timestamp_count
+            )
+        )
+    else:
+        print("  Telemetry freshness: unavailable")
+
+    device_error = health.get("device_error")
+    if device_error:
+        print("  Device endpoint:     unavailable ({})".format(device_error))
+
+    diagnostics = health.get("diagnostics", {})
+    available_diagnostics = [
+        (field, label)
+        for field, label in DIAGNOSTIC_LABELS.items()
+        if field in diagnostics
+    ]
+    if available_diagnostics:
+        print("  Diagnostic counters (cumulative; changes matter):")
+        for field, label in available_diagnostics:
+            print("    {:<32} {}".format(label + ":", diagnostics[field]))
+
+    issues = health["issues"]
+    if issues:
+        print("  Issues:")
+        for issue in issues:
+            print("    - {}".format(issue))
+    elif device_error:
+        print("  Result:              health check incomplete")
+    else:
+        print("  Result:              no active issues detected")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Fetch site and per-panel metrics from a local SunPower PVS."
@@ -389,14 +629,36 @@ def main() -> int:
         client.login()
         raw_livedata = client.fetch_livedata()
         raw_inverters = client.fetch_inverters()
-        print_summary(normalize_livedata(raw_livedata))
-        print_panels(normalize_inverters(raw_inverters))
+        raw_device_list = None
+        device_error = None
+        try:
+            raw_device_list = client.fetch_device_list()
+        except PVSProbeError as error:
+            device_error = str(error)
+
+        metrics = normalize_livedata(raw_livedata)
+        panels = normalize_inverters(raw_inverters)
+        device_health = normalize_device_health(raw_device_list or {})
+        health = assess_health(
+            panels,
+            device_health,
+            device_error=device_error,
+        )
+
+        print_summary(metrics)
+        print_panels(panels)
+        print_health(health)
 
         if args.raw:
             print("\nRaw livedata")
             print(json.dumps(raw_livedata, indent=2, sort_keys=True))
             print("\nRaw inverter data")
             print(json.dumps(raw_inverters, indent=2, sort_keys=True))
+            print("\nRaw device list")
+            if raw_device_list is None:
+                print("unavailable: {}".format(device_error))
+            else:
+                print(json.dumps(raw_device_list, indent=2, sort_keys=True))
         return 0
     except PVSProbeError as error:
         print("Error: {}".format(error), file=sys.stderr)
