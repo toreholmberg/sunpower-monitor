@@ -5,6 +5,7 @@ from pvs_probe import (
     PVSClient,
     PVSProbeError,
     normalize_host,
+    normalize_inverters,
     normalize_livedata,
     password_from_serial,
 )
@@ -83,6 +84,46 @@ class LiveDataTests(unittest.TestCase):
         self.assertIsNone(metrics["source_timestamp"])
 
 
+class InverterDataTests(unittest.TestCase):
+    def test_normalizes_and_sorts_per_panel_metrics(self):
+        raw = {
+            "/sys/devices/31/inverter/data": {
+                "sn": "E0002",
+                "p3phsumKw": 0.250,
+                "pMppt1Kw": 0.280,
+                "vMppt1V": 42.5,
+                "iMppt1A": 6.6,
+                "vln3phavgV": 247.8,
+                "tHtsnkDegc": 39,
+                "ltea3phsumKwh": 701.2,
+                "msmtEps": "2026-08-20T20:30:00Z",
+            },
+            "/sys/devices/21/inverter/data": json.dumps(
+                {
+                    "sn": "E0001",
+                    "pMppt1Kw": 0.200,
+                    "vMppt1V": 40.0,
+                    "iMppt1A": 5.0,
+                }
+            ),
+            "/sys/devices/99/inverter/data": "not-json",
+        }
+
+        panels = normalize_inverters(raw)
+
+        self.assertEqual([panel["serial"] for panel in panels], ["E0001", "E0002"])
+        self.assertEqual(panels[0]["output_w"], 200.0)
+        self.assertEqual(panels[0]["power_source"], "pMppt1Kw")
+        self.assertEqual(panels[1]["output_w"], 250.0)
+        self.assertEqual(panels[1]["power_source"], "p3phsumKw")
+        self.assertEqual(panels[1]["dc_voltage_v"], 42.5)
+        self.assertEqual(panels[1]["dc_current_a"], 6.6)
+        self.assertEqual(panels[1]["ac_voltage_v"], 247.8)
+        self.assertEqual(panels[1]["temperature_c"], 39.0)
+        self.assertEqual(panels[1]["lifetime_kwh"], 701.2)
+        self.assertEqual(panels[1]["measured_at"], "2026-08-20T20:30:00Z")
+
+
 class ClientTests(unittest.TestCase):
     def test_login_uses_basic_auth_without_exposing_password_in_url(self):
         opener = FakeOpener([FakeResponse({"session": "secret-session-token"})])
@@ -110,6 +151,20 @@ class ClientTests(unittest.TestCase):
         self.assertIn("fmt=obj", request.full_url)
         self.assertIn("cache=probe_livedata", request.full_url)
         self.assertIsNone(request.get_header("Authorization"))
+
+    def test_fetch_inverters_uses_documented_cached_query(self):
+        opener = FakeOpener(
+            [FakeResponse({"/sys/devices/21/inverter/data": {"sn": "E0001"}})]
+        )
+        client = PVSClient("192.168.1.42", "A1234", opener=opener)
+
+        data = client.fetch_inverters()
+
+        request, _ = opener.requests[0]
+        self.assertEqual(data["/sys/devices/21/inverter/data"]["sn"], "E0001")
+        self.assertIn("match=inverter%2Fdata", request.full_url)
+        self.assertIn("fmt=obj", request.full_url)
+        self.assertIn("cache=probe_inverters", request.full_url)
 
 
 if __name__ == "__main__":

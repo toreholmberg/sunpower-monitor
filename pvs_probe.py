@@ -17,7 +17,7 @@ import ssl
 import sys
 from datetime import datetime
 from http.cookiejar import CookieJar
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import (
@@ -31,6 +31,7 @@ from urllib.request import (
 
 DEFAULT_TIMEOUT_SECONDS = 10
 LIVE_DATA_CACHE = "probe_livedata"
+INVERTER_DATA_CACHE = "probe_inverters"
 PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -97,6 +98,50 @@ def normalize_livedata(data: Dict[str, Any]) -> Dict[str, Optional[float]]:
         "battery_soc_pct": battery_soc,
         "source_timestamp": _int_or_none(data.get("/sys/livedata/time")),
     }
+
+
+def _inverter_record(value: Any) -> Optional[Dict[str, Any]]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return None
+        if isinstance(decoded, dict):
+            return decoded
+    return None
+
+
+def normalize_inverters(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Convert Varserver inverter objects into stable per-panel rows."""
+    panels = []
+    for path, value in data.items():
+        record = _inverter_record(value)
+        if record is None:
+            continue
+
+        ac_power_kw = _float_or_none(record.get("p3phsumKw"))
+        panel_power_kw = _float_or_none(record.get("pMppt1Kw"))
+        power_kw = ac_power_kw if ac_power_kw is not None else panel_power_kw
+        power_source = "p3phsumKw" if ac_power_kw is not None else "pMppt1Kw"
+        device_index = path.split("/")[3] if path.startswith("/sys/devices/") else "unknown"
+
+        panels.append(
+            {
+                "serial": str(record.get("sn") or "device-{}".format(device_index)),
+                "output_w": power_kw * 1000 if power_kw is not None else None,
+                "power_source": power_source if power_kw is not None else None,
+                "dc_voltage_v": _float_or_none(record.get("vMppt1V")),
+                "dc_current_a": _float_or_none(record.get("iMppt1A")),
+                "ac_voltage_v": _float_or_none(record.get("vln3phavgV")),
+                "temperature_c": _float_or_none(record.get("tHtsnkDegc")),
+                "lifetime_kwh": _float_or_none(record.get("ltea3phsumKwh")),
+                "measured_at": record.get("msmtEps"),
+            }
+        )
+
+    return sorted(panels, key=lambda panel: panel["serial"])
 
 
 class PVSClient:
@@ -179,6 +224,22 @@ class PVSClient:
         )
         return self._read_json(request, "Live-data request")
 
+    def fetch_inverters(self) -> Dict[str, Any]:
+        # SunStrong documents this match as the per-inverter telemetry query:
+        # https://github.com/SunStrong-Management/pypvs/blob/main/doc/LocalAPI.md
+        query = urlencode(
+            {
+                "match": "inverter/data",
+                "fmt": "obj",
+                "cache": INVERTER_DATA_CACHE,
+            }
+        )
+        request = Request(
+            "{}/vars?{}".format(self.base_url, query),
+            method="GET",
+        )
+        return self._read_json(request, "Inverter-data request")
+
 
 def _format_number(value: Optional[float], unit: str, decimals: int = 2) -> str:
     if value is None:
@@ -219,9 +280,39 @@ def print_summary(metrics: Dict[str, Optional[float]]) -> None:
         print("  PVS measurement:    {}".format(measured_at.isoformat(timespec="seconds")))
 
 
+def _format_table_number(value: Optional[float], decimals: int = 1) -> str:
+    if value is None:
+        return "-"
+    return "{:.{precision}f}".format(value, precision=decimals)
+
+
+def print_panels(panels: List[Dict[str, Any]]) -> None:
+    print("\nPer-panel output")
+    if not panels:
+        print("  No inverter telemetry was returned.")
+        return
+
+    print("  #  Inverter serial      Output    DC V   DC A    AC V   Temp  Lifetime")
+    print("  -- ------------------ -------- ------- ------ ------- ------ ---------")
+    for index, panel in enumerate(panels, start=1):
+        output = _format_table_number(panel["output_w"], 0)
+        print(
+            "  {:>2} {:<18} {:>6} W {:>7} {:>6} {:>7} {:>5}C {:>8}".format(
+                index,
+                panel["serial"],
+                output,
+                _format_table_number(panel["dc_voltage_v"], 1),
+                _format_table_number(panel["dc_current_a"], 2),
+                _format_table_number(panel["ac_voltage_v"], 1),
+                _format_table_number(panel["temperature_c"], 0),
+                _format_table_number(panel["lifetime_kwh"], 1),
+            )
+        )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Test authentication and fetch current metrics from a local SunPower PVS."
+        description="Fetch site and per-panel metrics from a local SunPower PVS."
     )
     parser.add_argument(
         "--ip",
@@ -230,7 +321,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--raw",
         action="store_true",
-        help="Also print the raw livedata JSON response.",
+        help="Also print the raw live and inverter JSON responses.",
     )
     return parser.parse_args()
 
@@ -244,12 +335,16 @@ def main() -> int:
 
         client = PVSClient(host, password)
         client.login()
-        raw_data = client.fetch_livedata()
-        print_summary(normalize_livedata(raw_data))
+        raw_livedata = client.fetch_livedata()
+        raw_inverters = client.fetch_inverters()
+        print_summary(normalize_livedata(raw_livedata))
+        print_panels(normalize_inverters(raw_inverters))
 
         if args.raw:
             print("\nRaw livedata")
-            print(json.dumps(raw_data, indent=2, sort_keys=True))
+            print(json.dumps(raw_livedata, indent=2, sort_keys=True))
+            print("\nRaw inverter data")
+            print(json.dumps(raw_inverters, indent=2, sort_keys=True))
         return 0
     except PVSProbeError as error:
         print("Error: {}".format(error), file=sys.stderr)
