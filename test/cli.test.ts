@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -30,11 +32,11 @@ function handlers(): CommandHandlers &
 
 describe("CLI", () => {
   it("recognizes execution through a package-manager bin symlink", () => {
+    const entryPath = resolve("virtual", "bin", "sunpower-monitor");
+    const modulePath = resolve("virtual", "package", "dist", "cli.js");
     expect(
-      isEntryPoint(
-        "/virtual/bin/sunpower-monitor",
-        "file:///virtual/package/dist/cli.js",
-        () => "/virtual/package/dist/cli.js",
+      isEntryPoint(entryPath, pathToFileURL(modulePath).href, (path) =>
+        path === entryPath ? modulePath : path,
       ),
     ).toBe(true);
   });
