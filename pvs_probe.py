@@ -587,7 +587,7 @@ def print_health(health: Dict[str, Any]) -> None:
         if field in diagnostics
     ]
     if available_diagnostics:
-        print("  Diagnostic counters (cumulative; changes matter):")
+        print("  Gateway diagnostics:")
         for field, label in available_diagnostics:
             print("    {:<32} {}".format(label + ":", diagnostics[field]))
 

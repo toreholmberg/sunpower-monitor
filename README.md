@@ -12,7 +12,7 @@ python3 pvs_probe.py --ip 192.168.1.42
 
 The serial is entered at a hidden prompt and is never saved. Add `--raw` to inspect the API responses.
 
-Panel health checks run only while median output is at least 25 W. Below that threshold, they pause to avoid false alarms at night or in very low light. When active, they flag non-working device states, telemetry older than 10 minutes, missing inverters, and panels below 85% of median output. Diagnostic counters are cumulative, so changes matter more than their absolute values.
+Panel health checks run only while median output is at least 25 W. Below that threshold, they pause to avoid false alarms at night or in very low light. When active, they flag non-working device states, telemetry older than 10 minutes, missing inverters, and panels below 85% of median output. Error and skipped-scan counts may include old events, so compare them over time. Scan time and untransmitted records are current values.
 
 Run the tests with:
 

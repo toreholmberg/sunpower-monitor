@@ -265,6 +265,8 @@ class HealthTests(unittest.TestCase):
         text = output.getvalue()
         self.assertIn("Device states:       8/8 working", text)
         self.assertIn("Telemetry freshness: 8/8 current", text)
+        self.assertIn("Gateway diagnostics:", text)
+        self.assertNotIn("Diagnostic counters (cumulative", text)
         self.assertIn("Result:              no active issues detected", text)
 
 
