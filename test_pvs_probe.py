@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+from urllib.error import HTTPError
 
 from pvs_probe import (
     PVSClient,
@@ -33,7 +35,10 @@ class FakeOpener:
 
     def open(self, request, timeout):
         self.requests.append((request, timeout))
-        return next(self.responses)
+        response = next(self.responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -162,9 +167,25 @@ class ClientTests(unittest.TestCase):
 
         request, _ = opener.requests[0]
         self.assertEqual(data["/sys/devices/21/inverter/data"]["sn"], "E0001")
-        self.assertIn("match=inverter%2Fdata", request.full_url)
+        self.assertIn("match=inverter/data", request.full_url)
+        self.assertNotIn("inverter%2Fdata", request.full_url)
         self.assertIn("fmt=obj", request.full_url)
         self.assertIn("cache=probe_inverters", request.full_url)
+
+    def test_http_400_includes_safe_gateway_description(self):
+        error = HTTPError(
+            "https://192.168.1.42/vars",
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"description":"invalid match expression"}'),
+        )
+        client = PVSClient("192.168.1.42", "A1234", opener=FakeOpener([error]))
+
+        with self.assertRaisesRegex(
+            PVSProbeError, "HTTP 400: invalid match expression"
+        ):
+            client.fetch_inverters()
 
 
 if __name__ == "__main__":

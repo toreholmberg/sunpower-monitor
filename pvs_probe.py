@@ -144,6 +144,22 @@ def normalize_inverters(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     return sorted(panels, key=lambda panel: panel["serial"])
 
 
+def _http_error_detail(error: HTTPError) -> Optional[str]:
+    """Extract a short, non-secret description from a PVS JSON error."""
+    try:
+        payload = json.loads(error.read(4096).decode("utf-8"))
+    except (AttributeError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    for key in ("description", "message", "error"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())[:200]
+    return None
+
+
 class PVSClient:
     """Minimal cookie-based client for the authenticated local PVS API."""
 
@@ -180,8 +196,10 @@ class PVSClient:
                 raise PVSProbeError(
                     "{} was rejected. Check the PVS serial number.".format(action)
                 ) from error
+            detail = _http_error_detail(error)
+            suffix = ": {}".format(detail) if detail else "."
             raise PVSProbeError(
-                "{} failed with HTTP {}.".format(action, error.code)
+                "{} failed with HTTP {}{}".format(action, error.code, suffix)
             ) from error
         except (URLError, TimeoutError) as error:
             raise PVSProbeError(
@@ -232,7 +250,8 @@ class PVSClient:
                 "match": "inverter/data",
                 "fmt": "obj",
                 "cache": INVERTER_DATA_CACHE,
-            }
+            },
+            safe="/",
         )
         request = Request(
             "{}/vars?{}".format(self.base_url, query),
