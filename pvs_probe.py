@@ -31,7 +31,6 @@ from urllib.request import (
 
 DEFAULT_TIMEOUT_SECONDS = 10
 LIVE_DATA_CACHE = "probe_livedata"
-INVERTER_DATA_CACHE = "probe_inverters"
 PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
@@ -114,18 +113,28 @@ def _inverter_record(value: Any) -> Optional[Dict[str, Any]]:
 
 
 def normalize_inverters(data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Convert Varserver inverter objects into stable per-panel rows."""
-    panels = []
+    """Group flat Varserver inverter values into stable per-panel rows."""
+    records: Dict[str, Dict[str, Any]] = {}
+    prefix = "/sys/devices/inverter/"
     for path, value in data.items():
-        record = _inverter_record(value)
-        if record is None:
+        if path.startswith(prefix):
+            parts = path.split("/")
+            if len(parts) == 6 and parts[4] and parts[5]:
+                records.setdefault(parts[4], {})[parts[5]] = value
             continue
 
+        # Retain support for the packed object returned by older PVS firmware.
+        record = _inverter_record(value)
+        if record is not None and path.startswith("/sys/devices/"):
+            device_index = path.split("/")[3]
+            records.setdefault(device_index, {}).update(record)
+
+    panels = []
+    for device_index, record in records.items():
         ac_power_kw = _float_or_none(record.get("p3phsumKw"))
         panel_power_kw = _float_or_none(record.get("pMppt1Kw"))
         power_kw = ac_power_kw if ac_power_kw is not None else panel_power_kw
         power_source = "p3phsumKw" if ac_power_kw is not None else "pMppt1Kw"
-        device_index = path.split("/")[3] if path.startswith("/sys/devices/") else "unknown"
 
         panels.append(
             {
@@ -243,21 +252,31 @@ class PVSClient:
         return self._read_json(request, "Live-data request")
 
     def fetch_inverters(self) -> Dict[str, Any]:
-        # SunStrong documents this match as the per-inverter telemetry query:
-        # https://github.com/SunStrong-Management/pypvs/blob/main/doc/LocalAPI.md
+        # Current PyPVS queries the flat inverter variable namespace:
+        # https://github.com/SunStrong-Management/pypvs/blob/main/src/pypvs/const.py
         query = urlencode(
-            {
-                "match": "inverter/data",
-                "fmt": "obj",
-                "cache": INVERTER_DATA_CACHE,
-            },
+            {"match": "/sys/devices/inverter/"},
             safe="/",
         )
         request = Request(
             "{}/vars?{}".format(self.base_url, query),
             method="GET",
         )
-        return self._read_json(request, "Inverter-data request")
+        payload = self._read_json(request, "Inverter-data request")
+        values = payload.get("values")
+        if not isinstance(values, list):
+            raise PVSProbeError(
+                "Inverter-data request returned an unexpected response."
+            )
+
+        result: Dict[str, Any] = {}
+        for item in values:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if isinstance(name, str):
+                result[name] = item.get("value")
+        return result
 
 
 def _format_number(value: Optional[float], unit: str, decimals: int = 2) -> str:

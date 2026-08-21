@@ -92,26 +92,20 @@ class LiveDataTests(unittest.TestCase):
 class InverterDataTests(unittest.TestCase):
     def test_normalizes_and_sorts_per_panel_metrics(self):
         raw = {
-            "/sys/devices/31/inverter/data": {
-                "sn": "E0002",
-                "p3phsumKw": 0.250,
-                "pMppt1Kw": 0.280,
-                "vMppt1V": 42.5,
-                "iMppt1A": 6.6,
-                "vln3phavgV": 247.8,
-                "tHtsnkDegc": 39,
-                "ltea3phsumKwh": 701.2,
-                "msmtEps": "2026-08-20T20:30:00Z",
-            },
-            "/sys/devices/21/inverter/data": json.dumps(
-                {
-                    "sn": "E0001",
-                    "pMppt1Kw": 0.200,
-                    "vMppt1V": 40.0,
-                    "iMppt1A": 5.0,
-                }
-            ),
-            "/sys/devices/99/inverter/data": "not-json",
+            "/sys/devices/inverter/1/sn": "E0002",
+            "/sys/devices/inverter/1/p3phsumKw": 0.250,
+            "/sys/devices/inverter/1/pMppt1Kw": 0.280,
+            "/sys/devices/inverter/1/vMppt1V": 42.5,
+            "/sys/devices/inverter/1/iMppt1A": 6.6,
+            "/sys/devices/inverter/1/vln3phavgV": 247.8,
+            "/sys/devices/inverter/1/tHtsnkDegc": 39,
+            "/sys/devices/inverter/1/ltea3phsumKwh": 701.2,
+            "/sys/devices/inverter/1/msmtEps": "2026-08-20T20:30:00Z",
+            "/sys/devices/inverter/0/sn": "E0001",
+            "/sys/devices/inverter/0/pMppt1Kw": 0.200,
+            "/sys/devices/inverter/0/vMppt1V": 40.0,
+            "/sys/devices/inverter/0/iMppt1A": 5.0,
+            "/sys/devices/meter/0/p3phsumKw": 1.23,
         }
 
         panels = normalize_inverters(raw)
@@ -157,20 +151,35 @@ class ClientTests(unittest.TestCase):
         self.assertIn("cache=probe_livedata", request.full_url)
         self.assertIsNone(request.get_header("Authorization"))
 
-    def test_fetch_inverters_uses_documented_cached_query(self):
+    def test_fetch_inverters_uses_current_flat_varserver_query(self):
         opener = FakeOpener(
-            [FakeResponse({"/sys/devices/21/inverter/data": {"sn": "E0001"}})]
+            [
+                FakeResponse(
+                    {
+                        "values": [
+                            {
+                                "name": "/sys/devices/inverter/0/sn",
+                                "value": "E0001",
+                            },
+                            {
+                                "name": "/sys/devices/inverter/0/p3phsumKw",
+                                "value": 0.25,
+                            },
+                        ]
+                    }
+                )
+            ]
         )
         client = PVSClient("192.168.1.42", "A1234", opener=opener)
 
         data = client.fetch_inverters()
 
         request, _ = opener.requests[0]
-        self.assertEqual(data["/sys/devices/21/inverter/data"]["sn"], "E0001")
-        self.assertIn("match=inverter/data", request.full_url)
-        self.assertNotIn("inverter%2Fdata", request.full_url)
-        self.assertIn("fmt=obj", request.full_url)
-        self.assertIn("cache=probe_inverters", request.full_url)
+        self.assertEqual(data["/sys/devices/inverter/0/sn"], "E0001")
+        self.assertEqual(data["/sys/devices/inverter/0/p3phsumKw"], 0.25)
+        self.assertIn("match=/sys/devices/inverter/", request.full_url)
+        self.assertNotIn("fmt=", request.full_url)
+        self.assertNotIn("cache=", request.full_url)
 
     def test_http_400_includes_safe_gateway_description(self):
         error = HTTPError(
