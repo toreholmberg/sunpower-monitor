@@ -278,6 +278,20 @@ class PVSClient:
                 result[name] = item.get("value")
         return result
 
+    def fetch_device_list(self) -> Dict[str, Any]:
+        # This authenticated compatibility endpoint exposes device state fields.
+        # Source: https://github.com/thomastech/SunPower-Web-Monitor/blob/main/html/proxy.py
+        request = Request(
+            "{}/cgi-bin/dl_cgi/devices/list".format(self.base_url),
+            method="GET",
+        )
+        payload = self._read_json(request, "Device-list request")
+        if not isinstance(payload.get("devices"), list):
+            raise PVSProbeError(
+                "Device-list request returned an unexpected response."
+            )
+        return payload
+
 
 def _format_number(value: Optional[float], unit: str, decimals: int = 2) -> str:
     if value is None:

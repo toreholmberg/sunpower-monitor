@@ -181,6 +181,48 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("fmt=", request.full_url)
         self.assertNotIn("cache=", request.full_url)
 
+    def test_fetch_device_list_uses_authenticated_read_only_endpoint(self):
+        opener = FakeOpener(
+            [
+                FakeResponse(
+                    {
+                        "devices": [
+                            {
+                                "DEVICE_TYPE": "Inverter",
+                                "TYPE": "SOLARBRIDGE",
+                                "SERIAL": "E0001",
+                                "STATE": "working",
+                            }
+                        ]
+                    }
+                )
+            ]
+        )
+        client = PVSClient("192.168.1.42", "A1234", opener=opener)
+
+        data = client.fetch_device_list()
+
+        request, _ = opener.requests[0]
+        self.assertEqual(
+            request.full_url,
+            "https://192.168.1.42/cgi-bin/dl_cgi/devices/list",
+        )
+        self.assertEqual(request.get_method(), "GET")
+        self.assertIsNone(request.get_header("Authorization"))
+        self.assertEqual(data["devices"][0]["SERIAL"], "E0001")
+
+    def test_fetch_device_list_rejects_missing_devices_array(self):
+        client = PVSClient(
+            "192.168.1.42",
+            "A1234",
+            opener=FakeOpener([FakeResponse({"status": "ok"})]),
+        )
+
+        with self.assertRaisesRegex(
+            PVSProbeError, "Device-list request returned an unexpected response"
+        ):
+            client.fetch_device_list()
+
     def test_http_400_includes_safe_gateway_description(self):
         error = HTTPError(
             "https://192.168.1.42/vars",
