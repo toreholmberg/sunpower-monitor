@@ -1,0 +1,116 @@
+import json
+import unittest
+
+from pvs_probe import (
+    PVSClient,
+    PVSProbeError,
+    normalize_host,
+    normalize_livedata,
+    password_from_serial,
+)
+
+
+class FakeResponse:
+    def __init__(self, payload, status=200):
+        self.payload = json.dumps(payload).encode("utf-8")
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return False
+
+    def read(self):
+        return self.payload
+
+
+class FakeOpener:
+    def __init__(self, responses):
+        self.responses = iter(responses)
+        self.requests = []
+
+    def open(self, request, timeout):
+        self.requests.append((request, timeout))
+        return next(self.responses)
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_accepts_plain_private_ipv4_address(self):
+        self.assertEqual(normalize_host(" 192.168.1.42 "), "192.168.1.42")
+
+    def test_rejects_urls_and_non_ipv4_hosts(self):
+        for value in ("https://192.168.1.42", "pvs.local", "192.168.1.42/path"):
+            with self.subTest(value=value):
+                with self.assertRaises(PVSProbeError):
+                    normalize_host(value)
+
+    def test_uses_last_five_serial_characters_as_password(self):
+        self.assertEqual(password_from_serial("ZT1234567890A1234"), "A1234")
+
+    def test_rejects_short_serial_number(self):
+        with self.assertRaises(PVSProbeError):
+            password_from_serial("1234")
+
+
+class LiveDataTests(unittest.TestCase):
+    def test_normalizes_available_live_metrics(self):
+        raw = {
+            "/sys/livedata/time": "1755721800",
+            "/sys/livedata/pv_p": "4.125",
+            "/sys/livedata/pv_en": "40747.875",
+            "/sys/livedata/site_load_p": "2.250",
+            "/sys/livedata/net_p": "-1.875",
+            "/sys/livedata/ess_p": "0.5",
+            "/sys/livedata/soc": "0.86",
+        }
+
+        metrics = normalize_livedata(raw)
+
+        self.assertEqual(metrics["solar_output_kw"], 4.125)
+        self.assertEqual(metrics["lifetime_solar_kwh"], 40747.875)
+        self.assertEqual(metrics["site_load_kw"], 2.25)
+        self.assertEqual(metrics["net_grid_kw"], -1.875)
+        self.assertEqual(metrics["battery_power_kw"], 0.5)
+        self.assertEqual(metrics["battery_soc_pct"], 86.0)
+        self.assertEqual(metrics["source_timestamp"], 1755721800)
+
+    def test_treats_missing_and_invalid_values_as_unavailable(self):
+        metrics = normalize_livedata({"/sys/livedata/pv_p": "not-a-number"})
+
+        self.assertIsNone(metrics["solar_output_kw"])
+        self.assertIsNone(metrics["site_load_kw"])
+        self.assertIsNone(metrics["source_timestamp"])
+
+
+class ClientTests(unittest.TestCase):
+    def test_login_uses_basic_auth_without_exposing_password_in_url(self):
+        opener = FakeOpener([FakeResponse({"session": "secret-session-token"})])
+        client = PVSClient("192.168.1.42", "A1234", opener=opener)
+
+        client.login()
+
+        request, timeout = opener.requests[0]
+        self.assertEqual(request.full_url, "https://192.168.1.42/auth?login")
+        self.assertTrue(request.get_header("Authorization").startswith("Basic "))
+        self.assertNotIn("A1234", request.full_url)
+        self.assertEqual(timeout, 10)
+
+    def test_fetch_livedata_uses_documented_cached_query(self):
+        opener = FakeOpener(
+            [FakeResponse({"/sys/livedata/pv_p": "1.25"})]
+        )
+        client = PVSClient("192.168.1.42", "A1234", opener=opener)
+
+        data = client.fetch_livedata()
+
+        request, _ = opener.requests[0]
+        self.assertEqual(data["/sys/livedata/pv_p"], "1.25")
+        self.assertIn("match=livedata", request.full_url)
+        self.assertIn("fmt=obj", request.full_url)
+        self.assertIn("cache=probe_livedata", request.full_url)
+        self.assertIsNone(request.get_header("Authorization"))
+
+
+if __name__ == "__main__":
+    unittest.main()
