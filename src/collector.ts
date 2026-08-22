@@ -56,9 +56,20 @@ export async function collectSnapshot(
   const collectedAt = dependencies.now();
   const rawLiveData = await client.fetchLiveData(signal);
   const rawInverters = await client.fetchInverters(signal);
-  const rawMeters = await client.fetchMeters(signal);
+  let rawMeters: Record<string, unknown> = {};
   let rawDevices: Record<string, unknown> = {};
+  let meterError = "";
   let deviceError = "";
+
+  try {
+    rawMeters = await client.fetchMeters(signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    meterError = safeText(
+      error instanceof Error ? error.message : "Meter-data request failed.",
+      200,
+    );
+  }
 
   try {
     rawDevices = await client.fetchDeviceList(signal);
@@ -92,6 +103,11 @@ export async function collectSnapshot(
     Math.floor(collectedAt.getTime() / 1000),
     deviceError,
   );
+  if (meterError) {
+    health.issues.unshift(
+      `Production meter endpoint unavailable (${meterError})`,
+    );
+  }
   const sourceMeasuredAt =
     site.sourceTimestamp !== null && Number.isFinite(site.sourceTimestamp)
       ? new Date(site.sourceTimestamp * 1000).toISOString()
@@ -106,7 +122,7 @@ export async function collectSnapshot(
     schemaVersion: 1,
     collectedAt: collectedAt.toISOString(),
     ...(sourceMeasuredAt ? { sourceMeasuredAt } : {}),
-    status: deviceError ? "partial" : "success",
+    status: deviceError || meterError ? "partial" : "success",
     site,
     ...(productionMeter ? { productionMeter } : {}),
     panels,

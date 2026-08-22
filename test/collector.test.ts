@@ -90,6 +90,28 @@ describe("snapshot collection", () => {
     expect(result.health?.deviceError).toBe("device list offline");
   });
 
+  it("keeps site and inverter data when the meter endpoint fails", async () => {
+    const result = await collectSnapshot(
+      api({
+        fetchMeters: async () => {
+          throw new Error("meter endpoint offline\n");
+        },
+      }),
+      {
+        eventId: () => "event-meter-partial",
+        now: () => new Date("2026-08-20T20:00:01.000Z"),
+      },
+    );
+
+    expect(result.status).toBe("partial");
+    expect(result.site?.solarOutputKw).toBe(1.5);
+    expect(result.panels).toHaveLength(1);
+    expect(result.productionMeter).toBeUndefined();
+    expect(result.health?.issues).toContain(
+      "Production meter endpoint unavailable (meter endpoint offline)",
+    );
+  });
+
   it("forwards cancellation to every PVS request", async () => {
     const controller = new AbortController();
     const fetchLiveData = vi.fn(api().fetchLiveData);
