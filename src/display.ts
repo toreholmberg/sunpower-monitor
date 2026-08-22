@@ -56,13 +56,15 @@ function panelDcPowerW(panel: Snapshot["panels"][number]): number | null {
 
 function lifetimeSolarKwh(snapshot: Snapshot): number | null {
   const meter = snapshot.productionMeter;
-  if (meter && meter.powerKw !== null) {
-    if (meter.powerKw < 0 && meter.negativeLifetimeKwh !== null) {
-      return meter.negativeLifetimeKwh;
-    }
-    if (meter.powerKw > 0 && meter.positiveLifetimeKwh !== null) {
-      return meter.positiveLifetimeKwh;
-    }
+  const meterLifetimes = [
+    meter?.positiveLifetimeKwh,
+    meter?.negativeLifetimeKwh,
+  ].filter(
+    (value): value is number =>
+      value !== null && value !== undefined && value > 0,
+  );
+  if (meterLifetimes.length > 0) {
+    return Math.max(...meterLifetimes);
   }
   if (
     snapshot.panels.length > 0 &&

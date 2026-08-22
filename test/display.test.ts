@@ -121,6 +121,19 @@ describe("terminal rendering", () => {
     );
   });
 
+  it("ignores zero placeholder meter counters", () => {
+    const snapshot = currentSnapshot();
+    if (!snapshot.productionMeter) {
+      throw new Error("Expected production meter fixture");
+    }
+    snapshot.productionMeter.powerKw = 4.125;
+    snapshot.productionMeter.positiveLifetimeKwh = 0;
+    snapshot.productionMeter.negativeLifetimeKwh = 0;
+    snapshot.productionMeter.netLifetimeKwh = 20_405.55;
+
+    expect(renderSnapshot(snapshot)).toContain("Lifetime solar      701.2 kWh");
+  });
+
   it("renders a fixed 24-cell solar history", () => {
     const history: SolarHistory = {
       hourlySolarKw: Array.from({ length: 24 }, (_, index) =>
