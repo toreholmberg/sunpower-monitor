@@ -93,3 +93,11 @@ pnpm format
 | 1 | Expected configuration, credential, network, authentication, or database failure |
 | 2 | Invalid CLI usage |
 | 130 | Interrupted with Ctrl-C |
+
+## Sources
+
+- [SunStrong local API documentation](https://github.com/SunStrong-Management/pypvs/blob/main/doc/LocalAPI.md)
+- [Public PVS6 Varserver variables](https://github.com/SunStrong-Management/pypvs/blob/main/doc/varserver-variables-public-pvs6.csv)
+- [Current PyPVS inverter query](https://github.com/SunStrong-Management/pypvs/blob/main/src/pypvs/updaters/production_inverters.py)
+- [Authenticated `devices/list` example](https://github.com/thomastech/SunPower-Web-Monitor/blob/main/html/proxy.py)
+- [PyPVS diagnostic metrics discussion](https://github.com/SunStrong-Management/pypvs/issues/38)
