@@ -2,6 +2,7 @@ import type {
   DeviceHealth,
   GatewayDiagnostics,
   HealthAssessment,
+  MeterMetrics,
   PanelMetrics,
   SiteMetrics,
 } from "./types.js";
@@ -252,6 +253,69 @@ export function normalizeInverters(
       } satisfies PanelMetrics;
     })
     .sort((left, right) => left.serial.localeCompare(right.serial));
+}
+
+export function normalizeMeters(data: Record<string, unknown>): MeterMetrics[] {
+  const records = new Map<string, Record<string, unknown>>();
+  const prefix = "/sys/devices/meter/";
+
+  for (const [path, value] of Object.entries(data)) {
+    if (!path.startsWith(prefix)) {
+      continue;
+    }
+    const parts = path.split("/");
+    const deviceIndex = parts[4];
+    const field = parts[5];
+    if (parts.length !== 6 || !deviceIndex || !field) {
+      continue;
+    }
+    const record = records.get(deviceIndex) ?? {};
+    record[field] = value;
+    records.set(deviceIndex, record);
+  }
+
+  return [...records.entries()]
+    .map(([deviceIndex, record]) => ({
+      serial: safeText(record.sn, 40) || `meter-${deviceIndex}`,
+      model: safeText(record.prodMdlNm, 60),
+      powerKw: numberOrNull(record.p3phsumKw),
+      positiveLifetimeKwh: numberOrNull(record.posLtea3phsumKwh),
+      negativeLifetimeKwh: numberOrNull(record.negLtea3phsumKwh),
+      netLifetimeKwh: numberOrNull(record.netLtea3phsumKwh),
+      measuredAt: normalizeUtcTimestamp(record.msmtEps),
+    }))
+    .sort((left, right) => left.serial.localeCompare(right.serial));
+}
+
+function isProductionMeter(meter: MeterMetrics): boolean {
+  return /p$/iu.test(meter.model) || /p$/iu.test(meter.serial);
+}
+
+export function selectProductionMeter(
+  meters: ReadonlyArray<MeterMetrics>,
+  solarOutputKw: number | null,
+): MeterMetrics | undefined {
+  const labeled = meters.filter(isProductionMeter);
+  if (labeled.length === 1) {
+    return labeled[0];
+  }
+
+  if (solarOutputKw !== null) {
+    const withPower = meters.filter(
+      (meter): meter is MeterMetrics & { powerKw: number } =>
+        meter.powerKw !== null,
+    );
+    if (withPower.length > 0) {
+      return withPower.reduce((closest, meter) =>
+        Math.abs(Math.abs(meter.powerKw) - Math.abs(solarOutputKw)) <
+        Math.abs(Math.abs(closest.powerKw) - Math.abs(solarOutputKw))
+          ? meter
+          : closest,
+      );
+    }
+  }
+
+  return meters.length === 1 ? meters[0] : undefined;
 }
 
 const DIAGNOSTIC_FIELDS = {

@@ -26,6 +26,16 @@ export interface PanelMetrics {
   stateDescription?: string;
 }
 
+export interface MeterMetrics {
+  serial: string;
+  model: string;
+  powerKw: number | null;
+  positiveLifetimeKwh: number | null;
+  negativeLifetimeKwh: number | null;
+  netLifetimeKwh: number | null;
+  measuredAt: string | null;
+}
+
 export interface GatewayDiagnostics {
   dlCommErr?: number;
   dlErrCount?: number;
@@ -70,6 +80,7 @@ export interface Snapshot {
   sourceMeasuredAt?: string;
   status: CollectionStatus;
   site?: SiteMetrics;
+  productionMeter?: MeterMetrics;
   panels: PanelMetrics[];
   gateway?: GatewayMetrics;
   health?: HealthAssessment;

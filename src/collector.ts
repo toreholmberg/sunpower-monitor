@@ -6,7 +6,9 @@ import {
   normalizeDeviceHealth,
   normalizeInverters,
   normalizeLiveData,
+  normalizeMeters,
   safeText,
+  selectProductionMeter,
 } from "./domain.js";
 import type { Snapshot } from "./types.js";
 
@@ -14,6 +16,7 @@ export interface PvsApi {
   login(signal?: AbortSignal): Promise<void>;
   fetchLiveData(signal?: AbortSignal): Promise<Record<string, unknown>>;
   fetchInverters(signal?: AbortSignal): Promise<Record<string, unknown>>;
+  fetchMeters(signal?: AbortSignal): Promise<Record<string, unknown>>;
   fetchDeviceList(signal?: AbortSignal): Promise<Record<string, unknown>>;
 }
 
@@ -53,6 +56,7 @@ export async function collectSnapshot(
   const collectedAt = dependencies.now();
   const rawLiveData = await client.fetchLiveData(signal);
   const rawInverters = await client.fetchInverters(signal);
+  const rawMeters = await client.fetchMeters(signal);
   let rawDevices: Record<string, unknown> = {};
   let deviceError = "";
 
@@ -67,6 +71,10 @@ export async function collectSnapshot(
   }
 
   const site = normalizeLiveData(rawLiveData);
+  const productionMeter = selectProductionMeter(
+    normalizeMeters(rawMeters),
+    site.solarOutputKw,
+  );
   const deviceHealth = normalizeDeviceHealth(rawDevices);
   const panels = normalizeInverters(rawInverters).map((panel) => {
     const device = deviceHealth.inverters[panel.serial];
@@ -100,6 +108,7 @@ export async function collectSnapshot(
     ...(sourceMeasuredAt ? { sourceMeasuredAt } : {}),
     status: deviceError ? "partial" : "success",
     site,
+    ...(productionMeter ? { productionMeter } : {}),
     panels,
     ...(deviceHealth.gateway ? { gateway: deviceHealth.gateway } : {}),
     health,

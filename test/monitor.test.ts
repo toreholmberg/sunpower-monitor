@@ -10,6 +10,7 @@ function apiClient(login = vi.fn(async () => undefined)): PvsApi {
     login,
     fetchLiveData: vi.fn(async () => ({})),
     fetchInverters: vi.fn(async () => ({})),
+    fetchMeters: vi.fn(async () => ({})),
     fetchDeviceList: vi.fn(async () => ({ devices: [] })),
   };
 }

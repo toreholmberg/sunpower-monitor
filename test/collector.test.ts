@@ -19,6 +19,14 @@ function api(overrides: Partial<PvsApi> = {}): PvsApi {
       "/sys/devices/inverter/0/p3phsumKw": 0.25,
       "/sys/devices/inverter/0/msmtEps": "2026-08-20T20:00:00Z",
     }),
+    fetchMeters: async () => ({
+      "/sys/devices/meter/0/sn": "PVS6M0001p",
+      "/sys/devices/meter/0/prodMdlNm": "PVS6M0400p",
+      "/sys/devices/meter/0/p3phsumKw": -1.5,
+      "/sys/devices/meter/0/negLtea3phsumKwh": 20_000,
+      "/sys/devices/meter/0/netLtea3phsumKwh": -20_000,
+      "/sys/devices/meter/0/msmtEps": "2026-08-20T20:00:00Z",
+    }),
     fetchDeviceList: async () => ({
       devices: [
         { DEVICE_TYPE: "PVS", STATE: "working", dl_comm_err: 0 },
@@ -53,6 +61,11 @@ describe("snapshot collection", () => {
       status: "success",
       durationMs: 125,
       site: { solarOutputKw: 1.5, lifetimeSolarKwh: 40000 },
+      productionMeter: {
+        serial: "PVS6M0001p",
+        negativeLifetimeKwh: 20_000,
+        netLifetimeKwh: -20_000,
+      },
       panels: [{ serial: "E0001", outputW: 250, deviceState: "working" }],
       gateway: { state: "working" },
     });
@@ -81,10 +94,11 @@ describe("snapshot collection", () => {
     const controller = new AbortController();
     const fetchLiveData = vi.fn(api().fetchLiveData);
     const fetchInverters = vi.fn(api().fetchInverters);
+    const fetchMeters = vi.fn(api().fetchMeters);
     const fetchDeviceList = vi.fn(api().fetchDeviceList);
 
     await collectSnapshot(
-      api({ fetchLiveData, fetchInverters, fetchDeviceList }),
+      api({ fetchLiveData, fetchInverters, fetchMeters, fetchDeviceList }),
       {
         eventId: () => "event-signal",
         now: () => new Date("2026-08-20T20:00:01.000Z"),
@@ -94,6 +108,7 @@ describe("snapshot collection", () => {
 
     expect(fetchLiveData).toHaveBeenCalledWith(controller.signal);
     expect(fetchInverters).toHaveBeenCalledWith(controller.signal);
+    expect(fetchMeters).toHaveBeenCalledWith(controller.signal);
     expect(fetchDeviceList).toHaveBeenCalledWith(controller.signal);
   });
 
