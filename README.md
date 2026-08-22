@@ -1,61 +1,95 @@
-# SunPower local monitor
+# SunPower Monitor
 
-A dependency-free Python proof of concept for reading a SunPower/SunStrong PVS on your local network. It prints site production, per-panel inverter metrics, device states, telemetry freshness, output outliers, and gateway diagnostics.
+`sunpower-monitor` is a small terminal application for a SunPower PVS on your local network. It can show the current system state, collect a sample every minute, and summarize the previous 24 hours of solar production.
 
-## Run
+The PVS uses a self-signed certificate. This CLI disables certificate verification only for a validated RFC1918 IPv4 address entered during setup. It does not accept hostnames, URLs, public IPs, or IPv6 addresses.
 
-Requires Python 3, the PVS local IP, and the full PVS serial number.
+## Requirements
 
-```bash
-python3 pvs_probe.py --ip 192.168.1.42
-```
+- Node.js 24 or newer
+- pnpm 10.30.3 through Corepack
+- Access to the PVS Wi-Fi network
+- The PVS Wi-Fi IP and full serial number
 
-The serial is entered at a hidden prompt and is never saved. Add `--raw` to inspect the API responses.
-
-Panel health checks run only while median output is at least 25 W. Below that threshold, they pause to avoid false alarms at night or in very low light. When active, they flag non-working device states, telemetry older than 10 minutes, missing inverters, and panels below 85% of median output. Error and skipped-scan counts may include old events, so compare them over time. Scan time and untransmitted records are current values.
-
-## Example output
-
-The serial numbers below are fictional.
-
-```text
-Authentication successful.
-
-Current PVS metrics
-  Solar output:       1.10 kW
-  Site load:          unavailable
-  Net grid power:     unavailable
-  Lifetime solar:     20440.2 kWh
-  PVS measurement:    2026-08-20T17:23:13-07:00
-
-Per-panel output
-  #  Inverter serial      Output    DC V   DC A    AC V   Temp  Lifetime
-  -- ------------------ -------- ------- ------ ------- ------ ---------
-   1 E00000000000001       143 W    35.9   4.15   235.6    50C   3268.6
-   2 E00000000000002       143 W    35.8   4.07   236.1    52C   3255.5
-   3 E00000000000003       141 W    35.8   4.11   235.3    53C   3160.9
-
-Health checks
-  Production checks:   active (median 143 W)
-  Gateway state:       working
-  Device states:       3/3 working
-  Telemetry freshness: 3/3 current
-  Gateway diagnostics:
-    Inverter communication errors:   0
-    General errors:                  0
-  Result:              no active issues detected
-```
-
-Run the tests with:
+## Install from this repository
 
 ```bash
-python3 -m unittest -v
+corepack enable
+pnpm install --frozen-lockfile
+pnpm build
+npm install --global .
 ```
 
-## Sources
+For development, run a command without installing the package globally:
 
-- [SunStrong local API documentation](https://github.com/SunStrong-Management/pypvs/blob/main/doc/LocalAPI.md)
-- [Public PVS6 Varserver variables](https://github.com/SunStrong-Management/pypvs/blob/main/doc/varserver-variables-public-pvs6.csv)
-- [Current PyPVS inverter query](https://github.com/SunStrong-Management/pypvs/blob/main/src/pypvs/updaters/production_inverters.py)
-- [Authenticated `devices/list` example](https://github.com/thomastech/SunPower-Web-Monitor/blob/main/html/proxy.py)
-- [PyPVS diagnostic metrics discussion](https://github.com/SunStrong-Management/pypvs/issues/38)
+```bash
+pnpm dev -- status
+```
+
+## Commands
+
+### `sunpower-monitor setup`
+
+Prompts for the PVS Wi-Fi IP and the full PVS serial. The serial prompt is masked. Setup validates both values and authenticates with the PVS before replacing any saved configuration.
+
+The IP is stored in the platform config directory. The full serial is stored through the operating system's credential service under service `sunpower-monitor` and account `pvs-serial`.
+
+If the credential service is unavailable, the serial stays in memory for the current process only. The CLI never writes it to a plaintext file, and it will prompt for the serial again on the next run.
+
+### `sunpower-monitor status`
+
+Fetches and prints the current site metrics, per-panel telemetry, gateway diagnostics, and health assessment. It does not write a historical sample.
+
+If configuration is missing and the terminal is interactive, `status` runs setup inline. In a non-interactive process, it exits with a message telling you to run setup from a terminal.
+
+### `sunpower-monitor monitor`
+
+Polls immediately and then once every 60 seconds. Each attempt is written to SQLite, including failed and partial attempts. The terminal view updates its countdown once per second without making extra PVS requests.
+
+When a poll fails, the last successful values remain visible and are marked stale. An authentication failure gets one login retry. Other errors wait for the next scheduled poll. Press Ctrl-C to restore the terminal and exit with code 130.
+
+Only `monitor` writes historical observations.
+
+### `sunpower-monitor history`
+
+Reads the local database without contacting the PVS or opening the credential store. It shows:
+
+- A fixed 24-cell hourly solar-output chart for the previous 24 hours
+- Peak solar output from the raw samples
+- Generated energy from the lifetime counter delta, when the counter stayed monotonic
+- Collected solar observations and coverage against the expected 1,440 samples
+
+If there is no history yet, the command prints an instruction to start `monitor` and exits successfully.
+
+## Persistent files
+
+The CLI uses the standard directories for each operating system through `env-paths`.
+
+| Platform | Configuration | Metrics database |
+| --- | --- | --- |
+| macOS | `~/Library/Preferences/sunpower-monitor/config.json` | `~/Library/Application Support/sunpower-monitor/sunpower-metrics.sqlite3` |
+| Windows | `%APPDATA%\sunpower-monitor\Config\config.json` | `%LOCALAPPDATA%\sunpower-monitor\Data\sunpower-metrics.sqlite3` |
+| Linux | `$XDG_CONFIG_HOME/sunpower-monitor/config.json` or `~/.config/sunpower-monitor/config.json` | `$XDG_DATA_HOME/sunpower-monitor/sunpower-metrics.sqlite3` or `~/.local/share/sunpower-monitor/sunpower-metrics.sqlite3` |
+
+Configuration files use owner-only permissions where the platform supports them. The SQLite database uses WAL mode and stores normalized metrics, not raw API responses. Each collection attempt has a UUID and schema version so a later exporter can send idempotent events to remote storage without changing collection.
+
+## Development
+
+```bash
+pnpm test
+pnpm typecheck
+pnpm build
+pnpm check
+pnpm format
+```
+
+`pnpm check` runs Biome, TypeScript, and Vitest without changing files. `pnpm format` applies Biome's safe fixes and formatting.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Successful command, including empty history |
+| 1 | Expected configuration, credential, network, authentication, or database failure |
+| 2 | Invalid CLI usage |
+| 130 | Interrupted with Ctrl-C |
