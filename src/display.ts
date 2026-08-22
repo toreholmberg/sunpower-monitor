@@ -9,7 +9,7 @@ const DIAGNOSTIC_LABELS = {
   dlSkippedScans: "Skipped scans",
   dlUntransmitted: "Untransmitted records",
 } as const;
-const PANEL_COLUMN_WIDTHS = [2, 17, 8, 6, 5, 6, 5, 9] as const;
+const PANEL_COLUMN_WIDTHS = [2, 17, 9, 11, 6, 5, 6, 5, 9] as const;
 
 function panelRow(values: string[], alignSerial = false): string {
   return `  ${values
@@ -40,8 +40,18 @@ function metric(
     : `${value.toFixed(digits)} ${unit}`;
 }
 
-function tableValue(value: number | null, digits = 1): string {
-  return value === null ? "-" : value.toFixed(digits);
+function tableValue(value: number | null | undefined, digits = 1): string {
+  return value === null || value === undefined ? "-" : value.toFixed(digits);
+}
+
+function panelDcPowerW(panel: Snapshot["panels"][number]): number | null {
+  if (panel.panelDcW !== null) {
+    return panel.panelDcW;
+  }
+  if (panel.dcVoltageV === null || panel.dcCurrentA === null) {
+    return null;
+  }
+  return panel.dcVoltageV * panel.dcCurrentA;
 }
 
 function renderSite(snapshot: Snapshot): string[] {
@@ -69,7 +79,7 @@ function renderSite(snapshot: Snapshot): string[] {
 }
 
 function renderPanels(snapshot: Snapshot): string[] {
-  const lines = ["", "Per-panel output"];
+  const lines = ["", "Per-panel power"];
   if (snapshot.panels.length === 0) {
     lines.push("  No inverter telemetry was returned.");
     return lines;
@@ -79,7 +89,8 @@ function renderPanels(snapshot: Snapshot): string[] {
       [
         "#",
         "Inverter serial",
-        "Output",
+        "Panel DC",
+        "Inverter AC",
         "DC V",
         "DC A",
         "AC V",
@@ -96,7 +107,8 @@ function renderPanels(snapshot: Snapshot): string[] {
         [
           String(index + 1),
           safeText(panel.serial, 17),
-          `${tableValue(panel.outputW, 0)} W`,
+          `${tableValue(panelDcPowerW(panel), 0)} W`,
+          `${tableValue(panel.inverterAcW, 0)} W`,
           tableValue(panel.dcVoltageV),
           tableValue(panel.dcCurrentA, 2),
           tableValue(panel.acVoltageV),

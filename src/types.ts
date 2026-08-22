@@ -14,6 +14,8 @@ export interface PanelMetrics {
   serial: string;
   outputW: number | null;
   powerSource: string | null;
+  panelDcW: number | null;
+  inverterAcW: number | null;
   dcVoltageV: number | null;
   dcCurrentA: number | null;
   acVoltageV: number | null;

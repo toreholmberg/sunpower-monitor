@@ -41,6 +41,8 @@ function snapshot(
         serial: "E0001",
         outputW: solarOutputKw * 1000,
         powerSource: "p3phsumKw",
+        panelDcW: solarOutputKw * 1050,
+        inverterAcW: solarOutputKw * 1000,
         dcVoltageV: 42,
         dcCurrentA: 5,
         acVoltageV: 240,
