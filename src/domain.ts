@@ -27,7 +27,13 @@ function numberOrNull(value: unknown): number | null {
 
 function integerOrNull(value: unknown): number | null {
   const parsed = numberOrNull(value);
-  return parsed !== null && Number.isInteger(parsed) ? parsed : null;
+  if (parsed === null) {
+    return null;
+  }
+  if (typeof value === "string" && !/^[+-]?\d+$/u.test(value.trim())) {
+    return null;
+  }
+  return Math.trunc(parsed);
 }
 
 export function normalizeHost(value: string): string {

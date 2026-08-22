@@ -8,6 +8,7 @@ import {
   type PvsApi,
 } from "./collector.js";
 import { type MonitorViewState, renderMonitorView } from "./display.js";
+import { safeText } from "./domain.js";
 import type { MetricsStore, Snapshot } from "./types.js";
 
 const POLL_INTERVAL_MS = 60_000;
@@ -18,12 +19,8 @@ export interface MonitorRenderer {
   close(): void;
 }
 
-interface LoginClient {
-  login(signal?: AbortSignal): Promise<void>;
-}
-
 interface RunMonitorOptions {
-  client: LoginClient;
+  client: PvsApi;
   store: MetricsStore;
   renderer: MonitorRenderer;
   signal: AbortSignal;
@@ -62,10 +59,11 @@ export async function runMonitor(options: RunMonitorOptions): Promise<void> {
   const collect =
     options.collect ??
     ((signal: AbortSignal) =>
-      collectSnapshot(options.client as PvsApi, { eventId, now }, signal));
+      collectSnapshot(options.client, { eventId, now }, signal));
   let scheduledAt = now().getTime();
   let lastAttempt: Snapshot | undefined;
   let lastSuccessful: Snapshot | undefined;
+  let storageError: string | undefined;
 
   options.renderer.render({ connectionState: "connecting" }, now());
 
@@ -95,10 +93,20 @@ export async function runMonitor(options: RunMonitorOptions): Promise<void> {
         break;
       }
 
-      options.store.append(snapshot);
       lastAttempt = snapshot;
       if (snapshot.status !== "failed" && snapshot.site) {
         lastSuccessful = snapshot;
+      }
+      try {
+        options.store.append(snapshot);
+        storageError = undefined;
+      } catch (error) {
+        storageError = safeText(
+          error instanceof Error
+            ? error.message
+            : "Could not save the metrics sample.",
+          300,
+        );
       }
 
       scheduledAt += pollIntervalMs;
@@ -109,6 +117,7 @@ export async function runMonitor(options: RunMonitorOptions): Promise<void> {
       const state = (): MonitorViewState => ({
         ...(lastAttempt ? { lastAttempt } : {}),
         ...(lastSuccessful ? { lastSuccessful } : {}),
+        ...(storageError ? { storageError } : {}),
         connectionState:
           lastAttempt?.status === "failed" ? "disconnected" : "connected",
         nextPollAt,

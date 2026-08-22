@@ -6,7 +6,7 @@ import { normalizeUtcTimestamp, safeText } from "./domain.js";
 import type { MetricsStore, Snapshot, SolarHistory } from "./types.js";
 
 const DATABASE_VERSION = 1;
-const EXPECTED_POLLS_PER_DAY = 1440 as const;
+export const EXPECTED_POLLS_PER_DAY = 1440 as const;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -159,7 +159,16 @@ export class SqliteMetricsStore implements MetricsStore {
               @netGridKw, @batteryPowerKw, @batterySocPct, @sourceTimestamp
             )`,
           )
-          .run({ eventId: snapshot.eventId, ...snapshot.site });
+          .run({
+            eventId: snapshot.eventId,
+            solarOutputKw: snapshot.site.solarOutputKw,
+            lifetimeSolarKwh: snapshot.site.lifetimeSolarKwh,
+            siteLoadKw: snapshot.site.siteLoadKw,
+            netGridKw: snapshot.site.netGridKw,
+            batteryPowerKw: snapshot.site.batteryPowerKw,
+            batterySocPct: snapshot.site.batterySocPct,
+            sourceTimestamp: snapshot.site.sourceTimestamp,
+          });
       }
 
       const insertPanel = this.database.prepare(
@@ -235,7 +244,7 @@ export class SqliteMetricsStore implements MetricsStore {
         `SELECT a.collected_at, s.solar_output_kw, s.lifetime_solar_kwh
          FROM collection_attempts a
          JOIN site_samples s ON s.event_id = a.event_id
-         WHERE a.status = 'success'
+         WHERE a.status IN ('success', 'partial')
            AND a.collected_at >= ? AND a.collected_at < ?
          ORDER BY a.collected_at`,
       )

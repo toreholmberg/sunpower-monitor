@@ -11,7 +11,11 @@ import { CliError } from "./errors.js";
 import { createTerminalMonitorRenderer, runMonitor } from "./monitor.js";
 import { createSetupPrompts } from "./prompts.js";
 import { ensureConnection, SetupRequiredError } from "./setup.js";
-import { SqliteMetricsStore, StorageError } from "./storage.js";
+import {
+  EXPECTED_POLLS_PER_DAY,
+  SqliteMetricsStore,
+  StorageError,
+} from "./storage.js";
 import type { SolarHistory } from "./types.js";
 
 interface ResolvedClient {
@@ -52,7 +56,7 @@ function emptyHistory(): SolarHistory {
     peakSolarKw: null,
     generatedKwh: null,
     successfulObservations: 0,
-    expectedObservations: 1440,
+    expectedObservations: EXPECTED_POLLS_PER_DAY,
     coveragePercent: 0,
   };
 }

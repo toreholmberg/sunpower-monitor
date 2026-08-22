@@ -1,8 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { PvsError } from "../src/client.js";
+import type { PvsApi } from "../src/collector.js";
 import { type MonitorRenderer, runMonitor } from "../src/monitor.js";
 import type { Snapshot } from "../src/types.js";
+
+function apiClient(login = vi.fn(async () => undefined)): PvsApi {
+  return {
+    login,
+    fetchLiveData: vi.fn(async () => ({})),
+    fetchInverters: vi.fn(async () => ({})),
+    fetchDeviceList: vi.fn(async () => ({ devices: [] })),
+  };
+}
 
 function sample(eventId: string, collectedAt: Date): Snapshot {
   return {
@@ -25,15 +35,18 @@ function sample(eventId: string, collectedAt: Date): Snapshot {
 
 function renderer(): MonitorRenderer & {
   states: Snapshot["status"][];
+  storageErrors: Array<string | undefined>;
   closed: boolean;
 } {
   return {
     states: [],
+    storageErrors: [],
     closed: false,
     render(state) {
       if (state.lastAttempt) {
         this.states.push(state.lastAttempt.status);
       }
+      this.storageErrors.push(state.storageError);
     },
     close() {
       this.closed = true;
@@ -49,7 +62,7 @@ describe("monitor scheduling", () => {
     const append = vi.fn();
 
     await runMonitor({
-      client: { login: vi.fn(async () => undefined) },
+      client: apiClient(),
       store: { append, getSolarHistory24h: vi.fn() },
       renderer: renderer(),
       signal: controller.signal,
@@ -80,7 +93,7 @@ describe("monitor scheduling", () => {
     let calls = 0;
 
     await runMonitor({
-      client: { login: vi.fn(async () => undefined) },
+      client: apiClient(),
       store: { append: vi.fn(), getSolarHistory24h: vi.fn() },
       renderer: renderer(),
       signal: controller.signal,
@@ -107,7 +120,7 @@ describe("monitor scheduling", () => {
     const append = vi.fn();
 
     await runMonitor({
-      client: { login },
+      client: apiClient(login),
       store: { append, getSolarHistory24h: vi.fn() },
       renderer: renderer(),
       signal: controller.signal,
@@ -137,7 +150,7 @@ describe("monitor scheduling", () => {
     let calls = 0;
 
     await runMonitor({
-      client: { login: vi.fn(async () => undefined) },
+      client: apiClient(),
       store: {
         append: (value) => stored.push(value),
         getSolarHistory24h: vi.fn(),
@@ -171,7 +184,7 @@ describe("monitor scheduling", () => {
     const rendered = renderer();
 
     await runMonitor({
-      client: { login: vi.fn(async () => undefined) },
+      client: apiClient(),
       store: { append: vi.fn(), getSolarHistory24h: vi.fn() },
       renderer: rendered,
       signal: controller.signal,
@@ -189,7 +202,7 @@ describe("monitor scheduling", () => {
     const append = vi.fn();
 
     const monitoring = runMonitor({
-      client: { login: vi.fn(async () => undefined) },
+      client: apiClient(),
       store: { append, getSolarHistory24h: vi.fn() },
       renderer: rendered,
       signal: controller.signal,
@@ -206,6 +219,43 @@ describe("monitor scheduling", () => {
     await monitoring;
 
     expect(append).not.toHaveBeenCalled();
+    expect(rendered.closed).toBe(true);
+  });
+
+  it("keeps polling after a storage write fails and clears the warning after recovery", async () => {
+    let nowMilliseconds = Date.parse("2026-08-20T20:00:00Z");
+    const controller = new AbortController();
+    const rendered = renderer();
+    const append = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("database is locked\u001b[31m");
+      })
+      .mockImplementationOnce(() => undefined);
+    let calls = 0;
+
+    await runMonitor({
+      client: apiClient(),
+      store: { append, getSolarHistory24h: vi.fn() },
+      renderer: rendered,
+      signal: controller.signal,
+      now: () => new Date(nowMilliseconds),
+      sleep: async (milliseconds) => {
+        nowMilliseconds += milliseconds;
+        if (nowMilliseconds >= Date.parse("2026-08-20T20:01:01Z")) {
+          controller.abort();
+        }
+      },
+      collect: async () => {
+        calls += 1;
+        return sample(`event-${calls}`, new Date(nowMilliseconds));
+      },
+    });
+
+    expect(calls).toBe(2);
+    expect(append).toHaveBeenCalledTimes(2);
+    expect(rendered.storageErrors).toContain("database is locked[31m");
+    expect(rendered.storageErrors.at(-1)).toBeUndefined();
     expect(rendered.closed).toBe(true);
   });
 });

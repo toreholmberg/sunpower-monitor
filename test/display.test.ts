@@ -63,6 +63,24 @@ describe("terminal rendering", () => {
     expect(text).toContain("Site load           2.25 kW");
     expect(text).toContain("E0001");
     expect(text).toContain("250 W");
+    const lines = text.split("\n");
+    const header = lines.find((line) => line.includes("Inverter serial"));
+    const row = lines.find((line) => line.includes("E0001"));
+    if (!header || !row) {
+      throw new Error("Expected panel header and row");
+    }
+    expect(lines).toContain(
+      "  -- ----------------- -------- ------ ----- ------ ----- ---------",
+    );
+    expect(header.indexOf("Output") + "Output".length).toBe(
+      row.indexOf("250 W") + "250 W".length,
+    );
+    expect(header.indexOf("DC V") + "DC V".length).toBe(
+      row.indexOf("42.5") + "42.5".length,
+    );
+    expect(header.indexOf("Lifetime") + "Lifetime".length).toBe(
+      row.indexOf("701.2") + "701.2".length,
+    );
     expect(text).toMatch(/Inverter communication errors\s+0/u);
     expect(text).toContain("no active issues detected");
   });
@@ -121,5 +139,16 @@ describe("terminal rendering", () => {
     expect(text).toContain("Current data        stale");
     expect(text).toContain("Next poll           30s");
     expect(text).toContain("Solar output        4.13 kW");
+  });
+
+  it("shows a terminal-safe storage warning", () => {
+    const text = renderMonitorView({
+      lastAttempt: currentSnapshot(),
+      lastSuccessful: currentSnapshot(),
+      connectionState: "connected",
+      storageError: "database is locked\u001b[31m",
+    });
+
+    expect(text).toContain("Storage             database is locked[31m");
   });
 });

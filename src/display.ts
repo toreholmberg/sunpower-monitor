@@ -9,12 +9,25 @@ const DIAGNOSTIC_LABELS = {
   dlSkippedScans: "Skipped scans",
   dlUntransmitted: "Untransmitted records",
 } as const;
+const PANEL_COLUMN_WIDTHS = [2, 17, 8, 6, 5, 6, 5, 9] as const;
+
+function panelRow(values: string[], alignSerial = false): string {
+  return `  ${values
+    .map((value, index) => {
+      const width = PANEL_COLUMN_WIDTHS[index] ?? value.length;
+      return alignSerial && index === 1
+        ? value.padEnd(width)
+        : value.padStart(width);
+    })
+    .join(" ")}`;
+}
 
 export interface MonitorViewState {
   lastAttempt?: Snapshot;
   lastSuccessful?: Snapshot;
   connectionState: "connected" | "disconnected" | "connecting";
   nextPollAt?: Date;
+  storageError?: string;
 }
 
 function metric(
@@ -62,11 +75,36 @@ function renderPanels(snapshot: Snapshot): string[] {
     return lines;
   }
   lines.push(
-    "  #  Inverter serial   Output   DC V  DC A   AC V  Temp  Lifetime",
+    panelRow(
+      [
+        "#",
+        "Inverter serial",
+        "Output",
+        "DC V",
+        "DC A",
+        "AC V",
+        "Temp",
+        "Lifetime",
+      ],
+      true,
+    ),
+    panelRow(PANEL_COLUMN_WIDTHS.map((width) => "-".repeat(width))),
   );
   for (const [index, panel] of snapshot.panels.entries()) {
     lines.push(
-      `  ${String(index + 1).padStart(2)} ${safeText(panel.serial, 18).padEnd(17)} ${`${tableValue(panel.outputW, 0)} W`.padStart(8)} ${tableValue(panel.dcVoltageV).padStart(6)} ${tableValue(panel.dcCurrentA, 2).padStart(5)} ${tableValue(panel.acVoltageV).padStart(6)} ${`${tableValue(panel.temperatureC, 0)}C`.padStart(5)} ${tableValue(panel.lifetimeKwh).padStart(9)}`,
+      panelRow(
+        [
+          String(index + 1),
+          safeText(panel.serial, 17),
+          `${tableValue(panel.outputW, 0)} W`,
+          tableValue(panel.dcVoltageV),
+          tableValue(panel.dcCurrentA, 2),
+          tableValue(panel.acVoltageV),
+          `${tableValue(panel.temperatureC, 0)}C`,
+          tableValue(panel.lifetimeKwh),
+        ],
+        true,
+      ),
     );
   }
   return lines;
@@ -186,6 +224,9 @@ export function renderMonitorView(
     lines.push(
       `  Last error          ${safeText(state.lastAttempt.error, 300)}`,
     );
+  }
+  if (state.storageError) {
+    lines.push(`  Storage             ${safeText(state.storageError, 300)}`);
   }
   if (state.lastSuccessful) {
     lines.push("", renderSnapshot(state.lastSuccessful));

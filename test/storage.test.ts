@@ -229,14 +229,14 @@ describe("SqliteMetricsStore", () => {
 
     expect(history.hourlySolarKw).toHaveLength(24);
     expect(history.hourlySolarKw[0]).toBe(2);
-    expect(history.hourlySolarKw[1]).toBeNull();
+    expect(history.hourlySolarKw[1]).toBe(6);
     expect(history.hourlySolarKw[2]).toBeNull();
     expect(history.hourlySolarKw[23]).toBe(2);
-    expect(history.peakSolarKw).toBe(3);
+    expect(history.peakSolarKw).toBe(6);
     expect(history.generatedKwh).toBeCloseTo(1.5);
-    expect(history.successfulObservations).toBe(3);
+    expect(history.successfulObservations).toBe(4);
     expect(history.expectedObservations).toBe(1440);
-    expect(history.coveragePercent).toBeCloseTo((3 / 1440) * 100);
+    expect(history.coveragePercent).toBeCloseTo((4 / 1440) * 100);
   });
 
   it("does not report generated energy after a lifetime counter rollback", () => {

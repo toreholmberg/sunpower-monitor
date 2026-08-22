@@ -226,4 +226,20 @@ describe("health assessment", () => {
     });
     expect(health.inverters.E0001?.description).toBe("spooftext[31m");
   });
+
+  it("truncates numeric diagnostic counters like the Python client", () => {
+    const health = normalizeDeviceHealth({
+      devices: [
+        {
+          DEVICE_TYPE: "PVS",
+          STATE: "working",
+          dl_comm_err: 3.9,
+          dl_err_count: "4.9",
+        },
+      ],
+    });
+
+    expect(health.gateway?.diagnostics.dlCommErr).toBe(3);
+    expect(health.gateway?.diagnostics.dlErrCount).toBeUndefined();
+  });
 });

@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
-import type { IncomingHttpHeaders } from "node:http";
+import type {
+  ClientRequest,
+  IncomingHttpHeaders,
+  IncomingMessage,
+} from "node:http";
 import { request as httpsRequest, type RequestOptions } from "node:https";
 
 import { normalizeHost, safeText } from "./domain.js";
@@ -30,51 +34,76 @@ export type PvsTransport = (
   options: RequestOptions,
 ) => Promise<PvsHttpResponse>;
 
-export const nodeHttpsTransport: PvsTransport = (options) =>
-  new Promise((resolve, reject) => {
-    const request = httpsRequest(options, (response) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      let settled = false;
+export type HttpsRequestFactory = (
+  options: RequestOptions,
+  callback: (response: IncomingMessage) => void,
+) => ClientRequest;
 
-      response.on("data", (chunk: Buffer | string) => {
-        if (settled) {
-          return;
-        }
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        size += buffer.length;
-        if (size > MAX_RESPONSE_BYTES) {
-          settled = true;
-          response.destroy();
-          reject(new Error("Response exceeded size limit"));
-          return;
-        }
-        chunks.push(buffer);
-      });
-      response.on("end", () => {
-        if (!settled) {
-          settled = true;
-          resolve({
-            statusCode: response.statusCode ?? 0,
-            headers: response.headers,
-            body: Buffer.concat(chunks),
-          });
-        }
-      });
-      response.on("error", (error) => {
+interface NodeHttpsTransportOptions {
+  request?: HttpsRequestFactory;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+class ResponseLimitError extends Error {
+  override readonly name = "ResponseLimitError";
+}
+
+export function createNodeHttpsTransport(
+  dependencies: NodeHttpsTransportOptions = {},
+): PvsTransport {
+  const requestFactory = dependencies.request ?? httpsRequest;
+  const timeoutMs = dependencies.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxResponseBytes = dependencies.maxResponseBytes ?? MAX_RESPONSE_BYTES;
+
+  return (options) =>
+    new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (error: Error): void => {
         if (!settled) {
           settled = true;
           reject(error);
         }
-      });
-    });
+      };
+      const request = requestFactory(options, (response) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
 
-    request.setTimeout(DEFAULT_TIMEOUT_MS, () => {
-      request.destroy(new Error("Request timed out"));
+        response.on("data", (chunk: Buffer | string) => {
+          if (settled) {
+            return;
+          }
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          size += buffer.length;
+          if (size > maxResponseBytes) {
+            response.destroy();
+            fail(new ResponseLimitError("Response exceeded size limit"));
+            return;
+          }
+          chunks.push(buffer);
+        });
+        response.on("end", () => {
+          if (!settled) {
+            settled = true;
+            resolve({
+              statusCode: response.statusCode ?? 0,
+              headers: response.headers,
+              body: Buffer.concat(chunks),
+            });
+          }
+        });
+        response.on("error", fail);
+      });
+
+      request.setTimeout(timeoutMs, () => {
+        request.destroy(new Error("Request timed out"));
+      });
+      request.on("error", fail);
+      request.end();
     });
-    request.on("error", reject);
-    request.end();
-  });
+}
+
+export const nodeHttpsTransport = createNodeHttpsTransport();
 
 function responseDetail(body: Buffer): string | undefined {
   try {
@@ -120,7 +149,7 @@ function parseJsonObject(
   return parsed as Record<string, unknown>;
 }
 
-function cookiesFromHeaders(headers: IncomingHttpHeaders): string | undefined {
+function cookiesFromHeaders(headers: IncomingHttpHeaders): string[] {
   const rawCookies = headers["set-cookie"];
   const values = Array.isArray(rawCookies)
     ? rawCookies
@@ -135,14 +164,14 @@ function cookiesFromHeaders(headers: IncomingHttpHeaders): string | undefined {
         value.length > 0 &&
         /^[!#$%&'*+.^_`|~0-9A-Za-z-]+=[^;\r\n]*$/u.test(value),
     );
-  return cookies.length > 0 ? cookies.join("; ") : undefined;
+  return cookies;
 }
 
 export class PvsClient {
   readonly host: string;
   private readonly password: string;
   private readonly transport: PvsTransport;
-  private cookie?: string;
+  private readonly cookies = new Map<string, string>();
 
   constructor(
     host: string,
@@ -160,8 +189,10 @@ export class PvsClient {
     headers: Record<string, string> = {},
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    if (this.cookie) {
-      headers.Cookie = this.cookie;
+    if (this.cookies.size > 0) {
+      headers.Cookie = [...this.cookies.entries()]
+        .map(([name, value]) => `${name}=${value}`)
+        .join("; ");
     }
 
     let response: PvsHttpResponse;
@@ -177,7 +208,14 @@ export class PvsClient {
         timeout: DEFAULT_TIMEOUT_MS,
         ...(signal ? { signal } : {}),
       });
-    } catch {
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof ResponseLimitError) {
+        throw new PvsError(
+          `${action} returned more data than allowed.`,
+          "response",
+        );
+      }
       throw new PvsError(
         `${action} could not reach the PVS. Check its Wi-Fi IP and your network.`,
         "network",
@@ -198,9 +236,9 @@ export class PvsClient {
       );
     }
 
-    const cookie = cookiesFromHeaders(response.headers);
-    if (cookie) {
-      this.cookie = cookie;
+    for (const cookie of cookiesFromHeaders(response.headers)) {
+      const separator = cookie.indexOf("=");
+      this.cookies.set(cookie.slice(0, separator), cookie.slice(separator + 1));
     }
     return parseJsonObject(response.body, action);
   }
