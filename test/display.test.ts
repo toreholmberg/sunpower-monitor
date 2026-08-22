@@ -23,6 +23,15 @@ function currentSnapshot(): Snapshot {
       batterySocPct: 86,
       sourceTimestamp: 1787255998,
     },
+    productionMeter: {
+      serial: "PVS6M0001p",
+      model: "PVS6M0400p",
+      powerKw: -4.125,
+      positiveLifetimeKwh: 12,
+      negativeLifetimeKwh: 20_406.2,
+      netLifetimeKwh: -20_394.2,
+      measuredAt: "2026-08-20T19:59:58Z",
+    },
     panels: [
       {
         serial: "E0001",
@@ -63,6 +72,7 @@ describe("terminal rendering", () => {
     const text = renderSnapshot(currentSnapshot());
     expect(text).toContain("Solar output        4.13 kW");
     expect(text).toContain("Site load           2.25 kW");
+    expect(text).toContain("Lifetime solar      20406.2 kWh");
     expect(text).toContain("E0001");
     expect(text).toContain("Panel DC");
     expect(text).toContain("Inverter AC");
@@ -91,6 +101,24 @@ describe("terminal rendering", () => {
     );
     expect(text).toMatch(/Inverter communication errors\s+0/u);
     expect(text).toContain("no active issues detected");
+  });
+
+  it("uses complete inverter lifetimes when meter direction is unavailable", () => {
+    const snapshot = currentSnapshot();
+    delete snapshot.productionMeter;
+    const firstPanel = snapshot.panels[0];
+    if (!firstPanel) {
+      throw new Error("Expected panel fixture");
+    }
+    snapshot.panels.push({
+      ...firstPanel,
+      serial: "E0002",
+      lifetimeKwh: 698.8,
+    });
+
+    expect(renderSnapshot(snapshot)).toContain(
+      "Lifetime solar      1400.0 kWh",
+    );
   });
 
   it("renders a fixed 24-cell solar history", () => {
