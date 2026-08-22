@@ -296,12 +296,13 @@ export function selectProductionMeter(
   solarOutputKw: number | null,
 ): MeterMetrics | undefined {
   const labeled = meters.filter(isProductionMeter);
-  if (labeled.length === 1) {
-    return labeled[0];
+  const candidates = labeled.length > 0 ? labeled : meters;
+  if (candidates.length === 1) {
+    return candidates[0];
   }
 
   if (solarOutputKw !== null) {
-    const withPower = meters.filter(
+    const withPower = candidates.filter(
       (meter): meter is MeterMetrics & { powerKw: number } =>
         meter.powerKw !== null,
     );
@@ -315,7 +316,7 @@ export function selectProductionMeter(
     }
   }
 
-  return meters.length === 1 ? meters[0] : undefined;
+  return undefined;
 }
 
 const DIAGNOSTIC_FIELDS = {

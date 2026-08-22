@@ -161,6 +161,22 @@ describe("production meter normalization", () => {
 
     expect(selectProductionMeter(meters, 3)?.serial).toBe("meter-a");
   });
+
+  it("prefers labeled production meters when several meters match power", () => {
+    const meters = normalizeMeters({
+      "/sys/devices/meter/0/sn": "production-a",
+      "/sys/devices/meter/0/prodMdlNm": "PVS6M0400p",
+      "/sys/devices/meter/0/p3phsumKw": -2,
+      "/sys/devices/meter/1/sn": "production-b",
+      "/sys/devices/meter/1/prodMdlNm": "PVS6M0400p",
+      "/sys/devices/meter/1/p3phsumKw": -2.8,
+      "/sys/devices/meter/2/sn": "consumption",
+      "/sys/devices/meter/2/prodMdlNm": "PVS6M0400c",
+      "/sys/devices/meter/2/p3phsumKw": -3,
+    });
+
+    expect(selectProductionMeter(meters, 3)?.serial).toBe("production-b");
+  });
 });
 
 describe("health assessment", () => {
