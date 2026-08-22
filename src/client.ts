@@ -273,16 +273,15 @@ export class PvsClient {
     );
   }
 
-  async fetchInverters(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const payload = await this.readJson(
-      "/vars?match=/sys/devices/inverter/",
-      "Inverter-data request",
-      {},
-      signal,
-    );
+  private async fetchVariableValues(
+    path: string,
+    action: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const payload = await this.readJson(path, action, {}, signal);
     if (!Array.isArray(payload.values)) {
       throw new PvsError(
-        "Inverter-data request returned an unexpected response.",
+        `${action} returned an unexpected response.`,
         "response",
       );
     }
@@ -300,31 +299,20 @@ export class PvsClient {
     return values;
   }
 
-  async fetchMeters(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const payload = await this.readJson(
-      "/vars?match=/sys/devices/meter/",
-      "Meter-data request",
-      {},
+  fetchInverters(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.fetchVariableValues(
+      "/vars?match=/sys/devices/inverter/",
+      "Inverter-data request",
       signal,
     );
-    if (!Array.isArray(payload.values)) {
-      throw new PvsError(
-        "Meter-data request returned an unexpected response.",
-        "response",
-      );
-    }
+  }
 
-    const values: Record<string, unknown> = {};
-    for (const item of payload.values) {
-      if (typeof item !== "object" || item === null || Array.isArray(item)) {
-        continue;
-      }
-      const record = item as Record<string, unknown>;
-      if (typeof record.name === "string") {
-        values[record.name] = record.value;
-      }
-    }
-    return values;
+  fetchMeters(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.fetchVariableValues(
+      "/vars?match=/sys/devices/meter/",
+      "Meter-data request",
+      signal,
+    );
   }
 
   async fetchDeviceList(
