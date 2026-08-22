@@ -40,6 +40,8 @@ If the credential service is unavailable, the serial stays in memory for the cur
 
 Fetches and prints the current site metrics, per-panel telemetry, gateway diagnostics, and health assessment. It does not write a historical sample.
 
+Lifetime solar energy comes from the active directional production-meter counter. If that counter is unavailable, the CLI sums complete per-inverter lifetime counters. It does not treat the signed `pv_en` net register as an absolute lifetime value.
+
 If configuration is missing and the terminal is interactive, `status` runs setup inline. In a non-interactive process, it exits with a message telling you to run setup from a terminal.
 
 ### `sunpower-monitor monitor`
@@ -56,8 +58,10 @@ Reads the local database without contacting the PVS or opening the credential st
 
 - A fixed 24-cell hourly solar-output chart for the previous 24 hours
 - Peak solar output from the raw samples
-- Generated energy from the lifetime counter delta, when the counter stayed monotonic
+- Generated energy from the production meter's active directional counter
 - Collected solar observations and coverage against the expected 1,440 samples
+
+If the directional counters are unavailable, history accepts a consistently increasing or decreasing production-meter net counter. Counter reversals and meter changes make generated energy unavailable instead of producing a misleading total.
 
 If there is no history yet, the command prints an instruction to start `monitor` and exits successfully.
 
@@ -72,6 +76,8 @@ The CLI uses the standard directories for each operating system through `env-pat
 | Linux | `$XDG_CONFIG_HOME/sunpower-monitor/config.json` or `~/.config/sunpower-monitor/config.json` | `$XDG_DATA_HOME/sunpower-monitor/sunpower-metrics.sqlite3` or `~/.local/share/sunpower-monitor/sunpower-metrics.sqlite3` |
 
 Configuration files use owner-only permissions where the platform supports them. The SQLite database uses WAL mode and stores normalized metrics, not raw API responses. Each collection attempt has a UUID and schema version so a later exporter can send idempotent events to remote storage without changing collection.
+
+The production-meter schema starts with a fresh database and does not migrate the earlier prototype schema. Move or remove an older metrics database before starting this version of `monitor`.
 
 ## Development
 

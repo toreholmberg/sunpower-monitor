@@ -214,6 +214,32 @@ describe("PvsClient", () => {
     );
   });
 
+  it("normalizes the flat production-meter values response", async () => {
+    const transport = new FakeTransport([
+      response({
+        values: [
+          { name: "/sys/devices/meter/0/sn", value: "PVS6M0001p" },
+          { name: "/sys/devices/meter/0/p3phsumKw", value: -2.25 },
+          {
+            name: "/sys/devices/meter/0/negLtea3phsumKwh",
+            value: 20_406.5,
+          },
+          { ignored: true },
+        ],
+      }),
+    ]);
+    const client = new PvsClient("192.168.1.42", "A1234", transport.request);
+
+    const data = await client.fetchMeters();
+
+    expect(data).toEqual({
+      "/sys/devices/meter/0/sn": "PVS6M0001p",
+      "/sys/devices/meter/0/p3phsumKw": -2.25,
+      "/sys/devices/meter/0/negLtea3phsumKwh": 20_406.5,
+    });
+    expect(transport.requests[0]?.path).toBe("/vars?match=/sys/devices/meter/");
+  });
+
   it("fetches the authenticated read-only device list", async () => {
     const transport = new FakeTransport([
       response({ devices: [{ TYPE: "SOLARBRIDGE", SERIAL: "E0001" }] }),

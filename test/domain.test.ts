@@ -6,7 +6,9 @@ import {
   normalizeHost,
   normalizeInverters,
   normalizeLiveData,
+  normalizeMeters,
   passwordFromSerial,
+  selectProductionMeter,
 } from "../src/domain.js";
 
 describe("configuration validation", () => {
@@ -119,6 +121,61 @@ describe("inverter normalization", () => {
     });
 
     expect(panels[0]?.measuredAt).toBe(expected);
+  });
+});
+
+describe("production meter normalization", () => {
+  it("normalizes meter counters and selects the production meter", () => {
+    const meters = normalizeMeters({
+      "/sys/devices/meter/1/sn": "PVS6M0001c",
+      "/sys/devices/meter/1/prodMdlNm": "PVS6M0400c",
+      "/sys/devices/meter/1/p3phsumKw": 1.4,
+      "/sys/devices/meter/1/netLtea3phsumKwh": 6000,
+      "/sys/devices/meter/0/sn": "PVS6M0001p",
+      "/sys/devices/meter/0/prodMdlNm": "PVS6M0400p",
+      "/sys/devices/meter/0/p3phsumKw": -2.25,
+      "/sys/devices/meter/0/posLtea3phsumKwh": 12,
+      "/sys/devices/meter/0/negLtea3phsumKwh": 20_406.5,
+      "/sys/devices/meter/0/netLtea3phsumKwh": -20_394.5,
+      "/sys/devices/meter/0/msmtEps": "2026-08-22T22:00:00Z",
+    });
+
+    expect(selectProductionMeter(meters, 2.25)).toEqual({
+      serial: "PVS6M0001p",
+      model: "PVS6M0400p",
+      powerKw: -2.25,
+      positiveLifetimeKwh: 12,
+      negativeLifetimeKwh: 20_406.5,
+      netLifetimeKwh: -20_394.5,
+      measuredAt: "2026-08-22T22:00:00.000Z",
+    });
+  });
+
+  it("falls back to the meter whose power matches live production", () => {
+    const meters = normalizeMeters({
+      "/sys/devices/meter/0/sn": "meter-a",
+      "/sys/devices/meter/0/p3phsumKw": -3.1,
+      "/sys/devices/meter/1/sn": "meter-b",
+      "/sys/devices/meter/1/p3phsumKw": 0.8,
+    });
+
+    expect(selectProductionMeter(meters, 3)?.serial).toBe("meter-a");
+  });
+
+  it("prefers labeled production meters when several meters match power", () => {
+    const meters = normalizeMeters({
+      "/sys/devices/meter/0/sn": "production-a",
+      "/sys/devices/meter/0/prodMdlNm": "PVS6M0400p",
+      "/sys/devices/meter/0/p3phsumKw": -2,
+      "/sys/devices/meter/1/sn": "production-b",
+      "/sys/devices/meter/1/prodMdlNm": "PVS6M0400p",
+      "/sys/devices/meter/1/p3phsumKw": -2.8,
+      "/sys/devices/meter/2/sn": "consumption",
+      "/sys/devices/meter/2/prodMdlNm": "PVS6M0400c",
+      "/sys/devices/meter/2/p3phsumKw": -3,
+    });
+
+    expect(selectProductionMeter(meters, 3)?.serial).toBe("production-b");
   });
 });
 

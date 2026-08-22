@@ -5,10 +5,11 @@ import Database from "better-sqlite3";
 import { normalizeUtcTimestamp, safeText } from "./domain.js";
 import type { MetricsStore, Snapshot, SolarHistory } from "./types.js";
 
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 export const EXPECTED_POLLS_PER_DAY = 1440 as const;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
+const COUNTER_JITTER_KWH = 0.001;
 
 export class StorageError extends Error {
   override readonly name = "StorageError";
@@ -17,7 +18,102 @@ export class StorageError extends Error {
 interface HistoryRow {
   collected_at: string;
   solar_output_kw: number | null;
-  lifetime_solar_kwh: number | null;
+  meter_serial: string | null;
+  positive_lifetime_kwh: number | null;
+  negative_lifetime_kwh: number | null;
+  net_lifetime_kwh: number | null;
+}
+
+interface CounterAssessment {
+  delta: number | null;
+  span: number;
+}
+
+type CounterDirection = 1 | -1;
+
+function monotonicCounterDelta(
+  values: number[],
+  direction: CounterDirection,
+): number | null {
+  const first = values[0];
+  const last = values.at(-1);
+  if (first === undefined || last === undefined || values.length < 2) {
+    return null;
+  }
+
+  let furthest = first;
+  for (const value of values.slice(1)) {
+    const movement = (value - furthest) * direction;
+    if (movement < -COUNTER_JITTER_KWH) {
+      return null;
+    }
+    if (movement > 0) {
+      furthest = value;
+    }
+  }
+  return Math.max(0, (last - first) * direction);
+}
+
+function increasingCounter(values: number[]): CounterAssessment | undefined {
+  if (values.length < 2) {
+    return undefined;
+  }
+  const span = Math.max(...values) - Math.min(...values);
+  return {
+    delta: monotonicCounterDelta(values, 1),
+    span,
+  };
+}
+
+function netCounterDelta(values: number[]): number | null {
+  if (values.length < 2) {
+    return null;
+  }
+  const first = values[0] ?? 0;
+  const last = values.at(-1) ?? first;
+  const direction = last >= first ? 1 : -1;
+  return monotonicCounterDelta(values, direction);
+}
+
+function generatedEnergy(rows: HistoryRow[]): number | null {
+  const meterRows = rows.filter(
+    (row): row is HistoryRow & { meter_serial: string } =>
+      row.meter_serial !== null,
+  );
+  if (
+    meterRows.length < 2 ||
+    new Set(meterRows.map((row) => row.meter_serial)).size !== 1
+  ) {
+    return null;
+  }
+
+  const positive = increasingCounter(
+    meterRows
+      .map((row) => row.positive_lifetime_kwh)
+      .filter((value): value is number => value !== null),
+  );
+  const negative = increasingCounter(
+    meterRows
+      .map((row) => row.negative_lifetime_kwh)
+      .filter((value): value is number => value !== null),
+  );
+  const directional = [positive, negative]
+    .filter((value): value is CounterAssessment => value !== undefined)
+    .sort((left, right) => right.span - left.span)[0];
+  if (directional && directional.span > COUNTER_JITTER_KWH) {
+    return directional.delta;
+  }
+  if (directional?.delta === null) {
+    return null;
+  }
+
+  const netValues = meterRows
+    .map((row) => row.net_lifetime_kwh)
+    .filter((value): value is number => value !== null);
+  if (netValues.length >= 2) {
+    return netCounterDelta(netValues);
+  }
+  return directional?.delta ?? null;
 }
 
 function utcTimestamp(value: string, field: string): string {
@@ -56,6 +152,11 @@ export class SqliteMetricsStore implements MetricsStore {
     ) {
       throw new StorageError(
         "The metrics database was created by a newer version of this CLI.",
+      );
+    }
+    if (currentVersion !== 0 && currentVersion !== DATABASE_VERSION) {
+      throw new StorageError(
+        "The metrics database uses an older schema. Reset the metrics database to start fresh.",
       );
     }
     if (currentVersion === 0) {
@@ -99,6 +200,17 @@ export class SqliteMetricsStore implements MetricsStore {
             PRIMARY KEY (event_id, serial)
           );
 
+          CREATE TABLE production_meter_samples (
+            event_id TEXT PRIMARY KEY REFERENCES collection_attempts(event_id) ON DELETE CASCADE,
+            serial TEXT NOT NULL,
+            model TEXT NOT NULL,
+            power_kw REAL,
+            positive_lifetime_kwh REAL,
+            negative_lifetime_kwh REAL,
+            net_lifetime_kwh REAL,
+            measured_at TEXT
+          );
+
           CREATE TABLE gateway_samples (
             event_id TEXT PRIMARY KEY REFERENCES collection_attempts(event_id) ON DELETE CASCADE,
             state TEXT NOT NULL,
@@ -115,7 +227,7 @@ export class SqliteMetricsStore implements MetricsStore {
           CREATE INDEX idx_panel_samples_history
             ON panel_samples(serial, event_id);
         `);
-        this.database.pragma("user_version = 1");
+        this.database.pragma(`user_version = ${DATABASE_VERSION}`);
       })();
     }
   }
@@ -168,6 +280,31 @@ export class SqliteMetricsStore implements MetricsStore {
             batteryPowerKw: snapshot.site.batteryPowerKw,
             batterySocPct: snapshot.site.batterySocPct,
             sourceTimestamp: snapshot.site.sourceTimestamp,
+          });
+      }
+
+      if (snapshot.productionMeter) {
+        this.database
+          .prepare(
+            `INSERT INTO production_meter_samples (
+              event_id, serial, model, power_kw, positive_lifetime_kwh,
+              negative_lifetime_kwh, net_lifetime_kwh, measured_at
+            ) VALUES (
+              @eventId, @serial, @model, @powerKw, @positiveLifetimeKwh,
+              @negativeLifetimeKwh, @netLifetimeKwh, @measuredAt
+            )`,
+          )
+          .run({
+            eventId: snapshot.eventId,
+            serial: snapshot.productionMeter.serial,
+            model: snapshot.productionMeter.model,
+            powerKw: snapshot.productionMeter.powerKw,
+            positiveLifetimeKwh: snapshot.productionMeter.positiveLifetimeKwh,
+            negativeLifetimeKwh: snapshot.productionMeter.negativeLifetimeKwh,
+            netLifetimeKwh: snapshot.productionMeter.netLifetimeKwh,
+            measuredAt: normalizeUtcTimestamp(
+              snapshot.productionMeter.measuredAt,
+            ),
           });
       }
 
@@ -241,9 +378,14 @@ export class SqliteMetricsStore implements MetricsStore {
     const startMilliseconds = endMilliseconds - DAY_MS;
     const rows = this.database
       .prepare(
-        `SELECT a.collected_at, s.solar_output_kw, s.lifetime_solar_kwh
+        `SELECT a.collected_at, s.solar_output_kw,
+                m.serial AS meter_serial,
+                m.positive_lifetime_kwh,
+                m.negative_lifetime_kwh,
+                m.net_lifetime_kwh
          FROM collection_attempts a
          JOIN site_samples s ON s.event_id = a.event_id
+         LEFT JOIN production_meter_samples m ON m.event_id = a.event_id
          WHERE a.status IN ('success', 'partial')
            AND a.collected_at >= ? AND a.collected_at < ?
          ORDER BY a.collected_at`,
@@ -255,7 +397,6 @@ export class SqliteMetricsStore implements MetricsStore {
 
     const hourlyValues = Array.from({ length: 24 }, () => [] as number[]);
     let peakSolarKw: number | null = null;
-    const lifetimeValues: number[] = [];
 
     for (const row of rows) {
       const collectedMilliseconds = Date.parse(row.collected_at);
@@ -274,12 +415,6 @@ export class SqliteMetricsStore implements MetricsStore {
             ? row.solar_output_kw
             : Math.max(peakSolarKw, row.solar_output_kw);
       }
-      if (
-        row.lifetime_solar_kwh !== null &&
-        Number.isFinite(row.lifetime_solar_kwh)
-      ) {
-        lifetimeValues.push(row.lifetime_solar_kwh);
-      }
     }
 
     const hourlySolarKw = hourlyValues.map((values) =>
@@ -287,14 +422,7 @@ export class SqliteMetricsStore implements MetricsStore {
         ? null
         : values.reduce((sum, value) => sum + value, 0) / values.length,
     );
-    const lifetimeMonotonic = lifetimeValues.every(
-      (value, index) =>
-        index === 0 || value >= (lifetimeValues[index - 1] ?? value),
-    );
-    const generatedKwh =
-      lifetimeValues.length >= 2 && lifetimeMonotonic
-        ? (lifetimeValues.at(-1) ?? 0) - (lifetimeValues[0] ?? 0)
-        : null;
+    const generatedKwh = generatedEnergy(rows);
     const successfulObservations = rows.length;
 
     return {

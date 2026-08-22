@@ -54,6 +54,30 @@ function panelDcPowerW(panel: Snapshot["panels"][number]): number | null {
   return panel.dcVoltageV * panel.dcCurrentA;
 }
 
+function lifetimeSolarKwh(snapshot: Snapshot): number | null {
+  const meter = snapshot.productionMeter;
+  const meterLifetimes = [
+    meter?.positiveLifetimeKwh,
+    meter?.negativeLifetimeKwh,
+  ].filter(
+    (value): value is number =>
+      value !== null && value !== undefined && value > 0,
+  );
+  if (meterLifetimes.length > 0) {
+    return Math.max(...meterLifetimes);
+  }
+  if (
+    snapshot.panels.length > 0 &&
+    snapshot.panels.every((panel) => panel.lifetimeKwh !== null)
+  ) {
+    return snapshot.panels.reduce(
+      (total, panel) => total + (panel.lifetimeKwh ?? 0),
+      0,
+    );
+  }
+  return null;
+}
+
 function renderSite(snapshot: Snapshot): string[] {
   if (!snapshot.site) {
     return ["Current metrics", "  unavailable"];
@@ -64,7 +88,7 @@ function renderSite(snapshot: Snapshot): string[] {
     `  Solar output        ${metric(site.solarOutputKw, "kW")}`,
     `  Site load           ${metric(site.siteLoadKw, "kW")}`,
     `  Net grid power      ${metric(site.netGridKw, "kW")}`,
-    `  Lifetime solar      ${metric(site.lifetimeSolarKwh, "kWh", 1)}`,
+    `  Lifetime solar      ${metric(lifetimeSolarKwh(snapshot), "kWh", 1)}`,
   ];
   if (site.batteryPowerKw !== null) {
     lines.push(`  Battery power       ${metric(site.batteryPowerKw, "kW")}`);

@@ -273,16 +273,15 @@ export class PvsClient {
     );
   }
 
-  async fetchInverters(signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const payload = await this.readJson(
-      "/vars?match=/sys/devices/inverter/",
-      "Inverter-data request",
-      {},
-      signal,
-    );
+  private async fetchVariableValues(
+    path: string,
+    action: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const payload = await this.readJson(path, action, {}, signal);
     if (!Array.isArray(payload.values)) {
       throw new PvsError(
-        "Inverter-data request returned an unexpected response.",
+        `${action} returned an unexpected response.`,
         "response",
       );
     }
@@ -298,6 +297,22 @@ export class PvsClient {
       }
     }
     return values;
+  }
+
+  fetchInverters(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.fetchVariableValues(
+      "/vars?match=/sys/devices/inverter/",
+      "Inverter-data request",
+      signal,
+    );
+  }
+
+  fetchMeters(signal?: AbortSignal): Promise<Record<string, unknown>> {
+    return this.fetchVariableValues(
+      "/vars?match=/sys/devices/meter/",
+      "Meter-data request",
+      signal,
+    );
   }
 
   async fetchDeviceList(
