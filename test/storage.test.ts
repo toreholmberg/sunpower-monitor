@@ -20,6 +20,15 @@ function snapshot(
   solarOutputKw: number,
   lifetimeSolarKwh: number,
   status: Snapshot["status"] = "success",
+  productionMeter: Snapshot["productionMeter"] = {
+    serial: "PVS6M0001p",
+    model: "PVS6M0400p",
+    powerKw: -solarOutputKw,
+    positiveLifetimeKwh: lifetimeSolarKwh,
+    negativeLifetimeKwh: 0,
+    netLifetimeKwh: lifetimeSolarKwh,
+    measuredAt: collectedAt,
+  },
 ): Snapshot {
   return {
     eventId,
@@ -36,6 +45,7 @@ function snapshot(
       batterySocPct: null,
       sourceTimestamp: Date.parse(collectedAt) / 1000,
     },
+    productionMeter,
     panels: [
       {
         serial: "E0001",
@@ -81,7 +91,7 @@ describe("SqliteMetricsStore", () => {
     store.close();
 
     const database = new Database(path);
-    expect(database.pragma("user_version", { simple: true })).toBe(1);
+    expect(database.pragma("user_version", { simple: true })).toBe(2);
     expect(database.pragma("journal_mode", { simple: true })).toBe("wal");
     expect(database.pragma("busy_timeout", { simple: true })).toBe(5000);
     const tables = database
@@ -94,6 +104,7 @@ describe("SqliteMetricsStore", () => {
       "collection_attempts",
       "gateway_samples",
       "panel_samples",
+      "production_meter_samples",
       "site_samples",
     ]);
     database.close();
@@ -241,10 +252,77 @@ describe("SqliteMetricsStore", () => {
     expect(history.coveragePercent).toBeCloseTo((4 / 1440) * 100);
   });
 
-  it("does not report generated energy after a lifetime counter rollback", () => {
+  it("uses the increasing negative production-meter counter", () => {
+    const store = new SqliteMetricsStore(databasePath());
+    store.append(
+      snapshot("before", "2026-08-20T20:00:00.000Z", 2, 20_425.15, "success", {
+        serial: "PVS6M0001p",
+        model: "PVS6M0400p",
+        powerKw: -2,
+        positiveLifetimeKwh: 12,
+        negativeLifetimeKwh: 20_000,
+        netLifetimeKwh: -19_988,
+        measuredAt: "2026-08-20T20:00:00.000Z",
+      }),
+    );
+    store.append(
+      snapshot("after", "2026-08-20T21:00:00.000Z", 2, 20_423.65, "success", {
+        serial: "PVS6M0001p",
+        model: "PVS6M0400p",
+        powerKw: -2,
+        positiveLifetimeKwh: 12,
+        negativeLifetimeKwh: 20_001.5,
+        netLifetimeKwh: -19_989.5,
+        measuredAt: "2026-08-20T21:00:00.000Z",
+      }),
+    );
+
+    const history = store.getSolarHistory24h(
+      new Date("2026-08-21T00:00:00.000Z"),
+    );
+    store.close();
+
+    expect(history.generatedKwh).toBeCloseTo(1.5);
+  });
+
+  it("uses a consistently decreasing net meter counter as a fallback", () => {
+    const store = new SqliteMetricsStore(databasePath());
+    store.append(
+      snapshot("before", "2026-08-20T20:00:00.000Z", 2, 20_425.15, "success", {
+        serial: "PVS6M0001p",
+        model: "PVS6M0400p",
+        powerKw: -2,
+        positiveLifetimeKwh: null,
+        negativeLifetimeKwh: null,
+        netLifetimeKwh: 20_425.15,
+        measuredAt: "2026-08-20T20:00:00.000Z",
+      }),
+    );
+    store.append(
+      snapshot("after", "2026-08-20T21:00:00.000Z", 2, 20_423.65, "success", {
+        serial: "PVS6M0001p",
+        model: "PVS6M0400p",
+        powerKw: -2,
+        positiveLifetimeKwh: null,
+        negativeLifetimeKwh: null,
+        netLifetimeKwh: 20_423.65,
+        measuredAt: "2026-08-20T21:00:00.000Z",
+      }),
+    );
+
+    const history = store.getSolarHistory24h(
+      new Date("2026-08-21T00:00:00.000Z"),
+    );
+    store.close();
+
+    expect(history.generatedKwh).toBeCloseTo(1.5);
+  });
+
+  it("does not report generated energy after a meter counter rollback", () => {
     const store = new SqliteMetricsStore(databasePath());
     store.append(snapshot("before", "2026-08-20T20:00:00.000Z", 2, 1000));
-    store.append(snapshot("rollback", "2026-08-20T21:00:00.000Z", 2, 999));
+    store.append(snapshot("forward", "2026-08-20T21:00:00.000Z", 2, 1001));
+    store.append(snapshot("rollback", "2026-08-20T22:00:00.000Z", 2, 999));
 
     const history = store.getSolarHistory24h(
       new Date("2026-08-21T00:00:00.000Z"),
@@ -252,6 +330,17 @@ describe("SqliteMetricsStore", () => {
     store.close();
 
     expect(history.generatedKwh).toBeNull();
+  });
+
+  it("rejects an old database instead of migrating it", () => {
+    const path = databasePath();
+    const database = new Database(path);
+    database.pragma("user_version = 1");
+    database.close();
+
+    expect(() => new SqliteMetricsStore(path)).toThrow(
+      "Reset the metrics database",
+    );
   });
 
   it("returns an empty history shape when there are no samples", () => {
