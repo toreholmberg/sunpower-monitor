@@ -29,19 +29,38 @@ interface CounterAssessment {
   span: number;
 }
 
+type CounterDirection = 1 | -1;
+
+function monotonicCounterDelta(
+  values: number[],
+  direction: CounterDirection,
+): number | null {
+  const first = values[0];
+  const last = values.at(-1);
+  if (first === undefined || last === undefined || values.length < 2) {
+    return null;
+  }
+
+  let furthest = first;
+  for (const value of values.slice(1)) {
+    const movement = (value - furthest) * direction;
+    if (movement < -COUNTER_JITTER_KWH) {
+      return null;
+    }
+    if (movement > 0) {
+      furthest = value;
+    }
+  }
+  return Math.max(0, (last - first) * direction);
+}
+
 function increasingCounter(values: number[]): CounterAssessment | undefined {
   if (values.length < 2) {
     return undefined;
   }
-  const first = values[0] ?? 0;
-  const last = values.at(-1) ?? first;
   const span = Math.max(...values) - Math.min(...values);
-  const monotonic = values.every(
-    (value, index) =>
-      index === 0 || value >= (values[index - 1] ?? value) - COUNTER_JITTER_KWH,
-  );
   return {
-    delta: monotonic ? Math.max(0, last - first) : null,
+    delta: monotonicCounterDelta(values, 1),
     span,
   };
 }
@@ -50,18 +69,10 @@ function netCounterDelta(values: number[]): number | null {
   if (values.length < 2) {
     return null;
   }
-  const differences = values
-    .slice(1)
-    .map((value, index) => value - (values[index] ?? value));
   const first = values[0] ?? 0;
   const last = values.at(-1) ?? first;
-  if (differences.every((difference) => difference >= -COUNTER_JITTER_KWH)) {
-    return Math.max(0, last - first);
-  }
-  if (differences.every((difference) => difference <= COUNTER_JITTER_KWH)) {
-    return Math.max(0, first - last);
-  }
-  return null;
+  const direction = last >= first ? 1 : -1;
+  return monotonicCounterDelta(values, direction);
 }
 
 function generatedEnergy(rows: HistoryRow[]): number | null {

@@ -285,15 +285,15 @@ describe("SqliteMetricsStore", () => {
     expect(history.generatedKwh).toBeCloseTo(1.5);
   });
 
-  it("uses a consistently decreasing net meter counter as a fallback", () => {
+  it("uses a decreasing net counter when directional counters are zero placeholders", () => {
     const store = new SqliteMetricsStore(databasePath());
     store.append(
       snapshot("before", "2026-08-20T20:00:00.000Z", 2, 20_425.15, "success", {
         serial: "PVS6M0001p",
         model: "PVS6M0400p",
         powerKw: -2,
-        positiveLifetimeKwh: null,
-        negativeLifetimeKwh: null,
+        positiveLifetimeKwh: 0,
+        negativeLifetimeKwh: 0,
         netLifetimeKwh: 20_425.15,
         measuredAt: "2026-08-20T20:00:00.000Z",
       }),
@@ -303,8 +303,8 @@ describe("SqliteMetricsStore", () => {
         serial: "PVS6M0001p",
         model: "PVS6M0400p",
         powerKw: -2,
-        positiveLifetimeKwh: null,
-        negativeLifetimeKwh: null,
+        positiveLifetimeKwh: 0,
+        negativeLifetimeKwh: 0,
         netLifetimeKwh: 20_423.65,
         measuredAt: "2026-08-20T21:00:00.000Z",
       }),
@@ -318,11 +318,66 @@ describe("SqliteMetricsStore", () => {
     expect(history.generatedKwh).toBeCloseTo(1.5);
   });
 
+  it("detects a decreasing net counter when each change is below the jitter tolerance", () => {
+    const store = new SqliteMetricsStore(databasePath());
+    const meter = {
+      serial: "PVS6M0001p",
+      model: "PVS6M0400p",
+      powerKw: -0.03,
+      positiveLifetimeKwh: null,
+      negativeLifetimeKwh: null,
+      measuredAt: null,
+    };
+    const readings = [100, 99.9995, 99.999, 99.9985];
+
+    for (const [index, netLifetimeKwh] of readings.entries()) {
+      const collectedAt = new Date(
+        Date.parse("2026-08-20T20:00:00.000Z") + index * 60_000,
+      ).toISOString();
+      store.append(
+        snapshot(`reading-${index}`, collectedAt, 0.03, 100, "success", {
+          ...meter,
+          netLifetimeKwh,
+        }),
+      );
+    }
+
+    const history = store.getSolarHistory24h(
+      new Date("2026-08-21T00:00:00.000Z"),
+    );
+    store.close();
+
+    expect(history.generatedKwh).toBeCloseTo(0.0015, 6);
+  });
+
   it("does not report generated energy after a meter counter rollback", () => {
     const store = new SqliteMetricsStore(databasePath());
     store.append(snapshot("before", "2026-08-20T20:00:00.000Z", 2, 1000));
     store.append(snapshot("forward", "2026-08-20T21:00:00.000Z", 2, 1001));
     store.append(snapshot("rollback", "2026-08-20T22:00:00.000Z", 2, 999));
+
+    const history = store.getSolarHistory24h(
+      new Date("2026-08-21T00:00:00.000Z"),
+    );
+    store.close();
+
+    expect(history.generatedKwh).toBeNull();
+  });
+
+  it("does not combine counters from different production meters", () => {
+    const store = new SqliteMetricsStore(databasePath());
+    store.append(snapshot("before", "2026-08-20T20:00:00.000Z", 2, 1000));
+    store.append(
+      snapshot("after", "2026-08-20T21:00:00.000Z", 2, 1001, "success", {
+        serial: "PVS6M0002p",
+        model: "PVS6M0400p",
+        powerKw: -2,
+        positiveLifetimeKwh: 1001,
+        negativeLifetimeKwh: 0,
+        netLifetimeKwh: 1001,
+        measuredAt: "2026-08-20T21:00:00.000Z",
+      }),
+    );
 
     const history = store.getSolarHistory24h(
       new Date("2026-08-21T00:00:00.000Z"),
