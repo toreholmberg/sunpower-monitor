@@ -28,6 +28,8 @@ function currentSnapshot(): Snapshot {
         serial: "E0001",
         outputW: 250,
         powerSource: "p3phsumKw",
+        panelDcW: null,
+        inverterAcW: 250,
         dcVoltageV: 42.5,
         dcCurrentA: 6.6,
         acVoltageV: 247.8,
@@ -62,6 +64,9 @@ describe("terminal rendering", () => {
     expect(text).toContain("Solar output        4.13 kW");
     expect(text).toContain("Site load           2.25 kW");
     expect(text).toContain("E0001");
+    expect(text).toContain("Panel DC");
+    expect(text).toContain("Inverter AC");
+    expect(text).toContain("281 W");
     expect(text).toContain("250 W");
     const lines = text.split("\n");
     const header = lines.find((line) => line.includes("Inverter serial"));
@@ -70,9 +75,12 @@ describe("terminal rendering", () => {
       throw new Error("Expected panel header and row");
     }
     expect(lines).toContain(
-      "  -- ----------------- -------- ------ ----- ------ ----- ---------",
+      "  -- ----------------- --------- ----------- ------ ----- ------ ----- ---------",
     );
-    expect(header.indexOf("Output") + "Output".length).toBe(
+    expect(header.indexOf("Panel DC") + "Panel DC".length).toBe(
+      row.indexOf("281 W") + "281 W".length,
+    );
+    expect(header.indexOf("Inverter AC") + "Inverter AC".length).toBe(
       row.indexOf("250 W") + "250 W".length,
     );
     expect(header.indexOf("DC V") + "DC V".length).toBe(

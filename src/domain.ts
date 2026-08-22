@@ -228,19 +228,21 @@ export function normalizeInverters(
 
   return [...records.entries()]
     .map(([deviceIndex, record]) => {
-      const acPowerKw = numberOrNull(record.p3phsumKw);
-      const panelPowerKw = numberOrNull(record.pMppt1Kw);
-      const powerKw = acPowerKw ?? panelPowerKw;
+      const inverterAcKw = numberOrNull(record.p3phsumKw);
+      const panelDcKw = numberOrNull(record.pMppt1Kw);
+      const powerKw = inverterAcKw ?? panelDcKw;
       let powerSource: PanelMetrics["powerSource"] = null;
-      if (acPowerKw !== null) {
+      if (inverterAcKw !== null) {
         powerSource = "p3phsumKw";
-      } else if (panelPowerKw !== null) {
+      } else if (panelDcKw !== null) {
         powerSource = "pMppt1Kw";
       }
       return {
         serial: safeText(record.sn, 40) || `device-${deviceIndex}`,
         outputW: powerKw === null ? null : powerKw * 1000,
         powerSource,
+        panelDcW: panelDcKw === null ? null : panelDcKw * 1000,
+        inverterAcW: inverterAcKw === null ? null : inverterAcKw * 1000,
         dcVoltageV: numberOrNull(record.vMppt1V),
         dcCurrentA: numberOrNull(record.iMppt1A),
         acVoltageV: numberOrNull(record.vln3phavgV),

@@ -89,6 +89,8 @@ describe("inverter normalization", () => {
     expect(panels[1]).toMatchObject({
       outputW: 250,
       powerSource: "p3phsumKw",
+      panelDcW: 280,
+      inverterAcW: 250,
       dcVoltageV: 42.5,
       dcCurrentA: 6.6,
       acVoltageV: 247.8,
